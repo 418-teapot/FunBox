@@ -47,26 +47,87 @@ pub fn execute(
     instruction: Instruction,
     regs: &mut Regs,
 ) -> Result<(), ExecuteError> {
-    let Instruction::Add {
-        kind,
-        rounding,
-        sat,
-        rd,
-        rs1,
-        rs2,
-    } = instruction;
-
-    let lhs = regs.read(rs1);
-    let rhs = regs.read(rs2);
-    let value = match kind {
-        Type::U64 => add_u64(lhs, rhs, sat),
-        Type::I64 => add_i64(lhs, rhs, sat),
-        _ => return Err(rejection(kind, rounding)),
+    let (kind, rounding, sat, rd, lhs, rhs) = match instruction {
+        Instruction::Add {
+            kind,
+            rounding,
+            sat,
+            rd,
+            rs1,
+            rs2,
+        } => (
+            kind,
+            rounding,
+            sat,
+            rd,
+            regs.read(rs1),
+            Operand::Register(regs.read(rs2)),
+        ),
+        Instruction::Addi {
+            kind,
+            rounding,
+            sat,
+            rd,
+            rs1,
+            imm,
+        } => (
+            kind,
+            rounding,
+            sat,
+            rd,
+            regs.read(rs1),
+            Operand::Immediate(imm),
+        ),
     };
+    let value = add_integer(kind, rounding, lhs, rhs, sat)?;
 
     regs.write(rd, value);
 
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Operand {
+    Register(u64),
+    Immediate(u32),
+}
+
+impl Operand {
+    fn unsigned_bits(self) -> u64 {
+        match self {
+            Self::Register(value) => value,
+            Self::Immediate(imm) => u64::from(imm),
+        }
+    }
+
+    fn signed_bits(self) -> u64 {
+        match self {
+            Self::Register(value) => value,
+            Self::Immediate(imm) => sign_extend(imm),
+        }
+    }
+}
+
+/// Adds `lhs` to `rhs` as `kind`, or rejects the type.
+fn add_integer(
+    kind: Type,
+    rounding: RoundingMode,
+    lhs: u64,
+    rhs: Operand,
+    sat: bool,
+) -> Result<u64, ExecuteError> {
+    match kind {
+        Type::U64 => Ok(add_u64(lhs, rhs.unsigned_bits(), sat)),
+        Type::I64 => Ok(add_i64(lhs, rhs.signed_bits(), sat)),
+        _ => Err(rejection(kind, rounding)),
+    }
+}
+
+/// Returns the 64-bit two's complement bits of `imm` read as `i32`.
+fn sign_extend(imm: u32) -> u64 {
+    let value = i64::from(i32::from_ne_bytes(imm.to_ne_bytes()));
+
+    u64::from_ne_bytes(value.to_ne_bytes())
 }
 
 fn rejection(kind: Type, rounding: RoundingMode) -> ExecuteError {
@@ -120,6 +181,23 @@ mod tests {
         }
     }
 
+    fn addi(
+        kind: Type,
+        sat: bool,
+        rd: usize,
+        rs1: usize,
+        imm: u32,
+    ) -> Instruction {
+        Instruction::Addi {
+            kind,
+            rounding: RoundingMode::None,
+            sat,
+            rd,
+            rs1,
+            imm,
+        }
+    }
+
     #[test]
     fn integer_addition_ignores_the_rounding_mode() {
         let roundings = [
@@ -132,13 +210,18 @@ mod tests {
         ];
         let i64_bits = |value: i64| u64::from_ne_bytes(value.to_ne_bytes());
         let cases = [
-            (Type::U64, u64::MAX, 1, 0_u64),
-            (Type::I64, i64_bits(i64::MAX), 1, i64_bits(i64::MIN)),
+            (Type::U64, u64::MAX, 1_u64, 1_u32, 0_u64),
+            (Type::I64, i64_bits(i64::MAX), 1, 1, i64_bits(i64::MIN)),
         ];
 
-        for (kind, lhs, rhs, expected) in cases {
-            for rounding in roundings {
-                let instruction = Instruction::Add {
+        for rounding in roundings {
+            for (kind, lhs, rhs, imm, expected) in cases {
+                let mut regs = Regs::RESET;
+
+                regs.write(1, lhs);
+                regs.write(2, rhs);
+
+                let register_form = Instruction::Add {
                     kind,
                     rounding,
                     sat: false,
@@ -146,25 +229,70 @@ mod tests {
                     rs1: 1,
                     rs2: 2,
                 };
-                let mut regs = Regs::RESET;
+                let immediate_form = Instruction::Addi {
+                    kind,
+                    rounding,
+                    sat: false,
+                    rd: 3,
+                    rs1: 1,
+                    imm,
+                };
 
-                regs.write(1, lhs);
-                regs.write(2, rhs);
-
-                let result = execute(instruction, &mut regs);
-
-                assert_eq!(result, Ok(()), "{kind:?} {rounding:?} failed");
+                assert_eq!(
+                    execute(register_form, &mut regs),
+                    Ok(()),
+                    "{kind:?} {rounding:?} add failed"
+                );
                 assert_eq!(
                     regs.read(3),
                     expected,
-                    "{kind:?} {rounding:?} gave the wrong result"
+                    "{kind:?} {rounding:?} add gave the wrong result"
+                );
+                assert_eq!(
+                    execute(immediate_form, &mut regs),
+                    Ok(()),
+                    "{kind:?} {rounding:?} addi failed"
+                );
+                assert_eq!(
+                    regs.read(3),
+                    expected,
+                    "{kind:?} {rounding:?} addi gave the wrong result"
                 );
             }
         }
     }
 
+    fn rejected_register_add(
+        kind: Type,
+        rounding: RoundingMode,
+    ) -> Instruction {
+        Instruction::Add {
+            kind,
+            rounding,
+            sat: false,
+            rd: 3,
+            rs1: 1,
+            rs2: 2,
+        }
+    }
+
+    /// Rejected `addi` with `rd == rs1`, so a premature write would show.
+    fn rejected_immediate_add(
+        kind: Type,
+        rounding: RoundingMode,
+    ) -> Instruction {
+        Instruction::Addi {
+            kind,
+            rounding,
+            sat: false,
+            rd: 1,
+            rs1: 1,
+            imm: 1,
+        }
+    }
+
     #[test]
-    fn rejected_instructions_leave_the_registers_unchanged() {
+    fn rejected_additions_leave_the_registers_unchanged() {
         let cases = [
             (
                 Type::I32,
@@ -187,47 +315,44 @@ mod tests {
                 ExecuteError::InvalidRounding(Type::F32),
             ),
         ];
+        let forms = [
+            (
+                "add",
+                rejected_register_add as fn(Type, RoundingMode) -> Instruction,
+            ),
+            ("addi", rejected_immediate_add),
+        ];
 
-        for (kind, rounding, expected) in cases {
-            let mut regs = Regs::RESET;
-            let mut reference = Regs::RESET;
+        for (form, build) in forms {
+            for (kind, rounding, expected) in cases {
+                let mut regs = Regs::RESET;
+                let mut reference = Regs::RESET;
 
-            regs.write(1, 5);
-            regs.write(2, 7);
-            reference.write(1, 5);
-            reference.write(2, 7);
+                regs.write(1, 5);
+                regs.write(2, 7);
+                reference.write(1, 5);
+                reference.write(2, 7);
 
-            let instruction = Instruction::Add {
-                kind,
-                rounding,
-                sat: false,
-                rd: 3,
-                rs1: 1,
-                rs2: 2,
-            };
-            let result = execute(instruction, &mut regs);
+                let result = execute(build(kind, rounding), &mut regs);
 
-            assert_eq!(
-                result,
-                Err(expected),
-                "{kind:?} {rounding:?} was accepted"
-            );
-            assert_eq!(
-                regs, reference,
-                "{kind:?} {rounding:?} changed a register"
-            );
+                assert_eq!(
+                    result,
+                    Err(expected),
+                    "{form} {kind:?} {rounding:?} was accepted"
+                );
+                assert_eq!(
+                    regs, reference,
+                    "{form} {kind:?} {rounding:?} changed a register"
+                );
+            }
         }
     }
 
     #[test]
-    fn overlapping_operands_use_the_original_values() {
-        let cases = [
-            (1_usize, 1_usize, 2_usize, 16_u64),
-            (2, 1, 2, 16),
-            (1, 1, 1, 14),
-        ];
-
-        for (rd, rs1, rs2, expected) in cases {
+    fn overlapping_operands_read_the_original_values() {
+        for (rd, rs1, rs2, expected) in
+            [(1, 1, 2, 16_u64), (2, 1, 2, 16), (1, 1, 1, 14)]
+        {
             let mut regs = Regs::RESET;
 
             regs.write(1, 7);
@@ -241,6 +366,25 @@ mod tests {
                 regs.read(rd),
                 expected,
                 "add r{rd}, r{rs1}, r{rs2} gave the wrong result"
+            );
+        }
+
+        for (kind, rd, rs1, lhs, imm, expected) in [
+            (Type::U64, 1, 1, 10_u64, 5_u32, 15_u64),
+            (Type::U64, 3, 1, 10, 0xffff_ffff, 4_294_967_305),
+            (Type::I64, 1, 1, 10, 0xffff_ffff, 9),
+        ] {
+            let mut regs = Regs::RESET;
+
+            regs.write(1, lhs);
+
+            let result = execute(addi(kind, false, rd, rs1, imm), &mut regs);
+
+            assert_eq!(result, Ok(()), "{kind:?} addi r{rd}, r{rs1} failed");
+            assert_eq!(
+                regs.read(rd),
+                expected,
+                "{kind:?} addi r{rd}, r{rs1}, {imm:#x} gave the wrong result"
             );
         }
     }
@@ -303,6 +447,63 @@ mod tests {
                 regs.read(3),
                 expected,
                 "{lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    #[test]
+    fn u64_immediate_zero_extends_and_wraps_or_saturates() {
+        let cases = [
+            (1_u64, 1_u32, false, 2_u64),
+            (0, 0xffff_ffff, false, 0xffff_ffff),
+            (1, 0x8000_0000, false, 0x8000_0001),
+            (u64::MAX, 0xffff_ffff, false, 0xffff_fffe),
+            (u64::MAX, 0xffff_ffff, true, u64::MAX),
+        ];
+
+        for (lhs, imm, sat, expected) in cases {
+            let mut regs = Regs::RESET;
+
+            regs.write(1, lhs);
+
+            let result = execute(addi(Type::U64, sat, 3, 1, imm), &mut regs);
+
+            assert_eq!(
+                result,
+                Ok(()),
+                "{lhs:#x} + {imm:#x} (sat {sat}) failed"
+            );
+            assert_eq!(
+                regs.read(3),
+                expected,
+                "{lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    #[test]
+    fn i64_immediate_sign_extends_and_wraps_or_saturates() {
+        let cases = [
+            (0_i64, 0xffff_ffff, false, -1_i64),
+            (5, 0xffff_ffff, false, 4),
+            (0, 0x8000_0000, false, -2_147_483_648),
+            (0, 0x7fff_ffff, false, 2_147_483_647),
+            (i64::MIN, 0xffff_ffff, false, i64::MAX),
+            (i64::MIN, 0xffff_ffff, true, i64::MIN),
+        ];
+
+        for (lhs, imm, sat, expected) in cases {
+            let mut regs = Regs::RESET;
+
+            regs.write(1, u64::from_ne_bytes(lhs.to_ne_bytes()));
+
+            let result = execute(addi(Type::I64, sat, 3, 1, imm), &mut regs);
+
+            assert_eq!(result, Ok(()), "{lhs} + {imm:#x} (sat {sat}) failed");
+            assert_eq!(
+                regs.read(3),
+                u64::from_ne_bytes(expected.to_ne_bytes()),
+                "{lhs} + {imm:#x} (sat {sat}) gave the wrong result"
             );
         }
     }

@@ -33,5 +33,19 @@ fields = [
     { name = "rd", kind = "register", msb = 45, lsb = 40 },
     { name = "rs1", kind = "register", msb = 39, lsb = 34 },
     { name = "rs2", kind = "register", msb = 33, lsb = 28 },
-    { name = "reserved", msb = 27, lsb = 0, value = 0 },
+    { name = "reserved", kind = "reserved", msb = 27, lsb = 0 },
+]
+
+[[instructions]]
+name = "addi"
+assembly = "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {imm}"
+fields = [
+    { name = "opcode", msb = 63, lsb = 55, value = 0x02 },
+    { name = "type", kind = "type", msb = 54, lsb = 50 },
+    { name = "rounding", kind = "rounding", msb = 49, lsb = 47 },
+    { name = "sat", kind = "bool", msb = 46, lsb = 46 },
+    { name = "rd", kind = "register", msb = 45, lsb = 40 },
+    { name = "rs1", kind = "register", msb = 39, lsb = 34 },
+    { name = "imm", kind = "immediate", msb = 33, lsb = 2 },
+    { name = "reserved", kind = "reserved", msb = 1, lsb = 0 },
 ]

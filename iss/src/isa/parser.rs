@@ -9,7 +9,9 @@ use toml::{Table, Value};
 
 use crate::regs::Regs;
 
-use super::spec::{Field, FieldKind, InstructionSpec, Isa, fits, width_mask};
+use super::spec::{
+    Field, FieldKind, IMMEDIATE_BITS, InstructionSpec, Isa, fits, width_mask,
+};
 use super::word::InstructionWord;
 
 const TABLE: &str = "isa/base.toml";
@@ -303,7 +305,9 @@ impl Isa {
             }
             "register" if width == Regs::INDEX_BITS => Ok(FieldKind::Register),
             "bool" if width == 1 => Ok(FieldKind::Bool),
-            "register" | "bool" => invalid(format!(
+            "immediate" if width == IMMEDIATE_BITS => Ok(FieldKind::Immediate),
+            "reserved" => Ok(FieldKind::Reserved),
+            "register" | "bool" | "immediate" => invalid(format!(
                 "{context}: {label} needs a fixed width, found {width}"
             )),
             _ => invalid(format!("{context}: unknown kind {label:?}")),
@@ -529,6 +533,8 @@ fn fixed_pattern(fields: &[Field]) -> (u64, u64) {
     let mut mask = 0;
     let mut pattern = 0;
 
+    // Reserved bits are left out of the mask, so the decoder accepts any value
+    // there while the encoder (which starts from the pattern) writes zero.
     for field in fields {
         if let FieldKind::Fixed(value) = field.kind {
             mask |= width_mask(field.width) << field.lsb;

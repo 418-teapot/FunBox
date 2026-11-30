@@ -7,10 +7,13 @@ use super::word::InstructionWord;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum FieldKind {
     Fixed(u64),
+    /// Bits that carry neither identity nor an operand; any value decodes.
+    Reserved,
     Type,
     Rounding,
     Register,
     Bool,
+    Immediate,
 }
 
 #[derive(Debug)]
@@ -36,6 +39,8 @@ pub struct Isa {
     pub(super) roundings: BTreeMap<String, u64>,
     pub(super) instructions: Vec<InstructionSpec>,
 }
+
+pub(super) const IMMEDIATE_BITS: u32 = u32::BITS;
 
 pub(super) const fn width_mask(width: u32) -> u64 {
     if width >= InstructionWord::BITS {
