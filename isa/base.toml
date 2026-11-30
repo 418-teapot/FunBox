@@ -30,10 +30,11 @@ fields = [
     { name = "type", kind = "type", msb = 54, lsb = 50 },
     { name = "rounding", kind = "rounding", msb = 49, lsb = 47 },
     { name = "sat", kind = "bool", msb = 46, lsb = 46 },
-    { name = "rd", kind = "register", msb = 45, lsb = 40 },
-    { name = "rs1", kind = "register", msb = 39, lsb = 34 },
-    { name = "rs2", kind = "register", msb = 33, lsb = 28 },
-    { name = "reserved", kind = "reserved", msb = 27, lsb = 0 },
+    { name = "reserved0", kind = "reserved", msb = 45, lsb = 44},
+    { name = "rd", kind = "register", msb = 43, lsb = 38 },
+    { name = "rs1", kind = "register", msb = 37, lsb = 32 },
+    { name = "rs2", kind = "register", msb = 31, lsb = 26 },
+    { name = "reserved1", kind = "reserved", msb = 25, lsb = 0 },
 ]
 
 [[instructions]]
@@ -44,8 +45,8 @@ fields = [
     { name = "type", kind = "type", msb = 54, lsb = 50 },
     { name = "rounding", kind = "rounding", msb = 49, lsb = 47 },
     { name = "sat", kind = "bool", msb = 46, lsb = 46 },
-    { name = "rd", kind = "register", msb = 45, lsb = 40 },
-    { name = "rs1", kind = "register", msb = 39, lsb = 34 },
-    { name = "imm", kind = "immediate", msb = 33, lsb = 2 },
-    { name = "reserved", kind = "reserved", msb = 1, lsb = 0 },
+    { name = "reserved0", kind = "reserved", msb = 45, lsb = 44},
+    { name = "rd", kind = "register", msb = 43, lsb = 38 },
+    { name = "rs1", kind = "register", msb = 37, lsb = 32 },
+    { name = "imm", kind = "immediate", msb = 31, lsb = 0 },
 ]
