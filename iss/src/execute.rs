@@ -60,7 +60,7 @@ pub fn execute(
             rounding,
             sat,
             rd,
-            regs.read(rs1),
+            Operand::Register(regs.read(rs1)),
             Operand::Register(regs.read(rs2)),
         ),
         Instruction::Addi {
@@ -75,7 +75,7 @@ pub fn execute(
             rounding,
             sat,
             rd,
-            regs.read(rs1),
+            Operand::Register(regs.read(rs1)),
             Operand::Immediate(imm),
         ),
     };
@@ -108,26 +108,125 @@ impl Operand {
     }
 }
 
-/// Adds `lhs` to `rhs` as `kind`, or rejects the type.
+#[derive(Clone, Copy, Debug)]
+struct Integer {
+    bits: u32,
+    signed: bool,
+}
+
+impl Integer {
+    const fn of(kind: Type) -> Option<Self> {
+        let (bits, signed) = match kind {
+            Type::U64 => (64, false),
+            Type::I64 => (64, true),
+            Type::U32 => (32, false),
+            Type::I32 => (32, true),
+            Type::U16 => (16, false),
+            Type::I16 => (16, true),
+            Type::U8 => (8, false),
+            Type::I8 => (8, true),
+            _ => return None,
+        };
+
+        Some(Self { bits, signed })
+    }
+
+    /// `1 << 64` would overflow, so a 64-bit integer takes the whole word.
+    const fn mask(self) -> u64 {
+        if self.bits == 64 {
+            u64::MAX
+        } else {
+            (1 << self.bits) - 1
+        }
+    }
+
+    /// Reads `operand` as this type; only its low `bits` bits take part.
+    fn operand(self, operand: Operand) -> u64 {
+        let bits = if self.signed {
+            operand.signed_bits()
+        } else {
+            operand.unsigned_bits()
+        };
+
+        bits & self.mask()
+    }
+
+    /// Adds two operands read as this type in its own width, wrapping or
+    /// saturating, and extends the result to 64 bits.
+    const fn add(self, lhs: u64, rhs: u64, sat: bool) -> u64 {
+        if self.signed {
+            self.add_signed(lhs, rhs, sat)
+        } else {
+            self.add_unsigned(lhs, rhs, sat)
+        }
+    }
+
+    const fn add_signed(self, lhs: u64, rhs: u64, sat: bool) -> u64 {
+        let lhs = read_signed(self.bits, lhs);
+        let rhs = read_signed(self.bits, rhs);
+
+        let sum = if sat {
+            let max = i64::MAX >> (64 - self.bits);
+            let min = !max;
+            let sum = lhs.saturating_add(rhs);
+
+            if sum > max {
+                max
+            } else if sum < min {
+                min
+            } else {
+                sum
+            }
+        } else {
+            read_signed(self.bits, to_bits(lhs.wrapping_add(rhs)))
+        };
+
+        to_bits(sum)
+    }
+
+    const fn add_unsigned(self, lhs: u64, rhs: u64, sat: bool) -> u64 {
+        let mask = self.mask();
+
+        if sat {
+            let sum = lhs.saturating_add(rhs);
+
+            if sum > mask { mask } else { sum }
+        } else {
+            lhs.wrapping_add(rhs) & mask
+        }
+    }
+}
+
 fn add_integer(
     kind: Type,
     rounding: RoundingMode,
-    lhs: u64,
+    lhs: Operand,
     rhs: Operand,
     sat: bool,
 ) -> Result<u64, ExecuteError> {
-    match kind {
-        Type::U64 => Ok(add_u64(lhs, rhs.unsigned_bits(), sat)),
-        Type::I64 => Ok(add_i64(lhs, rhs.signed_bits(), sat)),
-        _ => Err(rejection(kind, rounding)),
-    }
+    let Some(integer) = Integer::of(kind) else {
+        return Err(rejection(kind, rounding));
+    };
+
+    Ok(integer.add(integer.operand(lhs), integer.operand(rhs), sat))
 }
 
 /// Returns the 64-bit two's complement bits of `imm` read as `i32`.
 fn sign_extend(imm: u32) -> u64 {
     let value = i64::from(i32::from_ne_bytes(imm.to_ne_bytes()));
 
+    to_bits(value)
+}
+
+const fn to_bits(value: i64) -> u64 {
     u64::from_ne_bytes(value.to_ne_bytes())
+}
+
+/// Reads the low `bits` bits of `value` as a signed integer.
+const fn read_signed(bits: u32, value: u64) -> i64 {
+    let shift = 64 - bits;
+
+    i64::from_ne_bytes((value << shift).to_ne_bytes()) >> shift
 }
 
 fn rejection(kind: Type, rounding: RoundingMode) -> ExecuteError {
@@ -136,26 +235,6 @@ fn rejection(kind: Type, rounding: RoundingMode) -> ExecuteError {
     } else {
         ExecuteError::UnsupportedType(kind)
     }
-}
-
-const fn add_u64(lhs: u64, rhs: u64, sat: bool) -> u64 {
-    if sat {
-        lhs.saturating_add(rhs)
-    } else {
-        lhs.wrapping_add(rhs)
-    }
-}
-
-const fn add_i64(lhs: u64, rhs: u64, sat: bool) -> u64 {
-    let lhs = i64::from_ne_bytes(lhs.to_ne_bytes());
-    let rhs = i64::from_ne_bytes(rhs.to_ne_bytes());
-    let sum = if sat {
-        lhs.saturating_add(rhs)
-    } else {
-        lhs.wrapping_add(rhs)
-    };
-
-    u64::from_ne_bytes(sum.to_ne_bytes())
 }
 
 #[cfg(test)]
@@ -294,16 +373,6 @@ mod tests {
     #[test]
     fn rejected_additions_leave_the_registers_unchanged() {
         let cases = [
-            (
-                Type::I32,
-                RoundingMode::None,
-                ExecuteError::UnsupportedType(Type::I32),
-            ),
-            (
-                Type::U8,
-                RoundingMode::Rne,
-                ExecuteError::UnsupportedType(Type::U8),
-            ),
             (
                 Type::F32,
                 RoundingMode::Rne,
@@ -504,6 +573,251 @@ mod tests {
                 regs.read(3),
                 u64::from_ne_bytes(expected.to_ne_bytes()),
                 "{lhs} + {imm:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    fn add_result(kind: Type, sat: bool, lhs: u64, rhs: u64) -> u64 {
+        let mut regs = Regs::RESET;
+
+        regs.write(1, lhs);
+        regs.write(2, rhs);
+
+        let result = execute(add(kind, sat, 3, 1, 2), &mut regs);
+
+        assert_eq!(
+            result,
+            Ok(()),
+            "{kind:?} {lhs:#x} + {rhs:#x} (sat {sat}) failed"
+        );
+
+        regs.read(3)
+    }
+
+    fn addi_result(kind: Type, sat: bool, lhs: u64, imm: u32) -> u64 {
+        let mut regs = Regs::RESET;
+
+        regs.write(1, lhs);
+
+        let result = execute(addi(kind, sat, 3, 1, imm), &mut regs);
+
+        assert_eq!(
+            result,
+            Ok(()),
+            "{kind:?} {lhs:#x} + {imm:#x} (sat {sat}) failed"
+        );
+
+        regs.read(3)
+    }
+
+    #[test]
+    fn i8_addition_reads_the_low_byte_and_sign_extends() {
+        let cases = [
+            (0x7f_u64, 1_u64, true, 0x7f_u64),
+            (0x7f, 1, false, 0xffff_ffff_ffff_ff80),
+            (
+                0x1234_5678_9abc_de80,
+                0x0001_0000_00ff,
+                true,
+                0xffff_ffff_ffff_ff80,
+            ),
+            (0x1234_5678_9abc_de80, 0x0001_0000_00ff, false, 0x7f),
+        ];
+
+        for (lhs, rhs, sat, expected) in cases {
+            assert_eq!(
+                add_result(Type::I8, sat, lhs, rhs),
+                expected,
+                "i8 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    #[test]
+    fn i8_immediate_reads_the_low_byte_and_sign_extends() {
+        let cases = [
+            (0x7f_u64, 1_u32, true, 0x7f_u64),
+            (0x7f, 1, false, 0xffff_ffff_ffff_ff80),
+            // `0x0000_00ff` is read as the low byte `0xff`, i.e. -1.
+            (0x7f, 0x0000_00ff, false, 0x7e),
+            (
+                0xffff_ffff_ffff_ff80,
+                0xffff_ffff,
+                true,
+                0xffff_ffff_ffff_ff80,
+            ),
+            (0xffff_ffff_ffff_ff80, 0xffff_ffff, false, 0x7f),
+        ];
+
+        for (lhs, imm, sat, expected) in cases {
+            assert_eq!(
+                addi_result(Type::I8, sat, lhs, imm),
+                expected,
+                "i8 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    #[test]
+    fn u8_addition_reads_the_low_byte_and_zero_extends() {
+        let cases = [
+            (0xabcd_ef01_2345_67ff_u64, 1_u64, false, 0_u64),
+            (0xabcd_ef01_2345_6700, 1, true, 1),
+        ];
+
+        for (lhs, rhs, sat, expected) in cases {
+            assert_eq!(
+                add_result(Type::U8, sat, lhs, rhs),
+                expected,
+                "u8 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+
+        let cases = [
+            (0x00ff_u64, 0xffff_ffff_u32, false, 0xfe_u64),
+            (0x00ff, 0xffff_ffff, true, 0xff),
+        ];
+
+        for (lhs, imm, sat, expected) in cases {
+            assert_eq!(
+                addi_result(Type::U8, sat, lhs, imm),
+                expected,
+                "u8 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    #[test]
+    fn i16_addition_reads_the_low_halfword_and_sign_extends() {
+        let cases = [
+            (0x7fff_u64, 1_u64, false, 0xffff_ffff_ffff_8000_u64),
+            (0x7fff, 1, true, 0x7fff),
+            (
+                0xffff_ffff_ffff_8000,
+                0xffff_ffff_ffff_ffff,
+                true,
+                0xffff_ffff_ffff_8000,
+            ),
+            (0xdead_beef_ffff_8000, 0xffff_ffff_ffff_ffff, false, 0x7fff),
+        ];
+
+        for (lhs, rhs, sat, expected) in cases {
+            assert_eq!(
+                add_result(Type::I16, sat, lhs, rhs),
+                expected,
+                "i16 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+
+        let cases = [
+            (0x8000_u64, 0xffff_u32, true, 0xffff_ffff_ffff_8000_u64),
+            (0x8000, 0xffff, false, 0x7fff),
+            (0x7fff, 1, true, 0x7fff),
+            (0x7fff, 1, false, 0xffff_ffff_ffff_8000),
+        ];
+
+        for (lhs, imm, sat, expected) in cases {
+            assert_eq!(
+                addi_result(Type::I16, sat, lhs, imm),
+                expected,
+                "i16 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    #[test]
+    fn u16_addition_reads_the_low_halfword_and_zero_extends() {
+        let cases = [
+            (0xffff_u64, 0xffff_u64, false, 0xfffe_u64),
+            (0x1234_5678_9abc_0000, 1, true, 1),
+            (0xffff_ffff_0000_ffff, 1, false, 0),
+        ];
+
+        for (lhs, rhs, sat, expected) in cases {
+            assert_eq!(
+                add_result(Type::U16, sat, lhs, rhs),
+                expected,
+                "u16 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+
+        let cases = [
+            (0xffff_u64, 0x0001_0001_u32, false, 0_u64),
+            (0xffff, 0x0001_0001, true, 0xffff),
+        ];
+
+        for (lhs, imm, sat, expected) in cases {
+            assert_eq!(
+                addi_result(Type::U16, sat, lhs, imm),
+                expected,
+                "u16 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    #[test]
+    fn i32_addition_reads_the_low_word_and_sign_extends() {
+        let cases = [
+            (0x7fff_ffff_u64, 1_u64, false, 0xffff_ffff_8000_0000_u64),
+            (0x7fff_ffff, 1, true, 0x7fff_ffff),
+            (0xdead_beef_8000_0000, 0x8000_0000, false, 0),
+            (0x8000_0000, 0x8000_0000, true, 0xffff_ffff_8000_0000),
+        ];
+
+        for (lhs, rhs, sat, expected) in cases {
+            assert_eq!(
+                add_result(Type::I32, sat, lhs, rhs),
+                expected,
+                "i32 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+
+        let cases = [
+            (
+                0xdead_beef_7fff_ffff,
+                1_u32,
+                false,
+                0xffff_ffff_8000_0000_u64,
+            ),
+            (0x7fff_ffff, 1, true, 0x7fff_ffff),
+            (0, 0xffff_ffff, false, 0xffff_ffff_ffff_ffff),
+        ];
+
+        for (lhs, imm, sat, expected) in cases {
+            assert_eq!(
+                addi_result(Type::I32, sat, lhs, imm),
+                expected,
+                "i32 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+    }
+
+    #[test]
+    fn u32_addition_reads_the_low_word_and_zero_extends() {
+        let cases = [
+            (0xffff_ffff_u64, 1_u64, false, 0_u64),
+            (0x1234_5678_0000_0000, 1, true, 1),
+            (0x1234_5678_ffff_ffff, 2, false, 1),
+        ];
+
+        for (lhs, rhs, sat, expected) in cases {
+            assert_eq!(
+                add_result(Type::U32, sat, lhs, rhs),
+                expected,
+                "u32 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
+            );
+        }
+
+        let cases = [
+            (2_u64, 0xffff_ffff_u32, false, 1_u64),
+            (2, 0xffff_ffff, true, 0xffff_ffff),
+        ];
+
+        for (lhs, imm, sat, expected) in cases {
+            assert_eq!(
+                addi_result(Type::U32, sat, lhs, imm),
+                expected,
+                "u32 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
             );
         }
     }
