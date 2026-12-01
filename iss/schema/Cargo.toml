@@ -1,0 +1,32 @@
+[package]
+name = "iss-schema"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Typed schema of the ISA table"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[lints.rust]
+missing_docs = "forbid"
+unsafe_code = "forbid"
+future_incompatible = "forbid"
+rust_2024_compatibility = "forbid"
+warnings = "forbid"
+nonstandard_style = "deny"
+rust_2018_idioms = "deny"
+unused = "deny"
+
+[lints.clippy]
+all = "deny"
+cargo = "forbid"
+nursery = "forbid"
+pedantic = "forbid"
+dbg_macro = "forbid"
+expect_used = "forbid"
+panic = "forbid"
+todo = "forbid"
+unimplemented = "forbid"
+unwrap_used = "forbid"

@@ -116,19 +116,13 @@ struct Integer {
 
 impl Integer {
     const fn of(kind: Type) -> Option<Self> {
-        let (bits, signed) = match kind {
-            Type::U64 => (64, false),
-            Type::I64 => (64, true),
-            Type::U32 => (32, false),
-            Type::I32 => (32, true),
-            Type::U16 => (16, false),
-            Type::I16 => (16, true),
-            Type::U8 => (8, false),
-            Type::I8 => (8, true),
-            _ => return None,
-        };
-
-        Some(Self { bits, signed })
+        match kind.signedness() {
+            Some(signed) => Some(Self {
+                bits: kind.width(),
+                signed,
+            }),
+            None => None,
+        }
     }
 
     /// `1 << 64` would overflow, so a 64-bit integer takes the whole word.

@@ -7,6 +7,7 @@ description = "Instruction set simulator for the FunBox core"
 publish = false
 
 [dependencies]
+iss-schema = { path = "schema" }
 toml = "0.8"
 
 [lints]

@@ -48,6 +48,32 @@ impl Type {
         )
     }
 
+    /// Returns the width of the type in bits.
+    #[must_use]
+    pub(crate) const fn width(self) -> u32 {
+        match self {
+            Self::I64 | Self::U64 => 64,
+            Self::I32 | Self::U32 | Self::F32 | Self::Tf32 => 32,
+            Self::I16 | Self::U16 | Self::F16 | Self::Bf16 => 16,
+            Self::I8 | Self::U8 | Self::F8e5m2 | Self::F8e4m3 => 8,
+        }
+    }
+
+    /// Returns whether an integer type is signed, or `None` for a float.
+    #[must_use]
+    pub(crate) const fn signedness(self) -> Option<bool> {
+        match self {
+            Self::I64 | Self::I32 | Self::I16 | Self::I8 => Some(true),
+            Self::U64 | Self::U32 | Self::U16 | Self::U8 => Some(false),
+            Self::F32
+            | Self::Tf32
+            | Self::F16
+            | Self::Bf16
+            | Self::F8e5m2
+            | Self::F8e4m3 => None,
+        }
+    }
+
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::I64 => "i64",

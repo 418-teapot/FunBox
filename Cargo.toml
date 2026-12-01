@@ -1,5 +1,5 @@
 [workspace]
-members = ["iss"]
+members = ["iss", "iss/schema"]
 resolver = "3"
 
 [workspace.package]

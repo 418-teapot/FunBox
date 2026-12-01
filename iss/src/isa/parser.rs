@@ -1,39 +1,114 @@
-//! Parsing and validation of the ISA table.
+//! Loading the ISA table into the runtime model.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use toml::{Table, Value};
+use iss_schema::{Entry, Format, Label, Slot, Table};
 
-use crate::regs::Regs;
-
-use super::spec::{
-    Field, FieldKind, IMMEDIATE_BITS, InstructionSpec, Isa, fits, width_mask,
-};
+use super::spec::{Field, FieldKind, InstructionSpec, Isa, fits, width_mask};
 use super::word::InstructionWord;
 
 const TABLE: &str = "isa/base.toml";
 
-const NAME_KEY: &str = "name";
+/// Returns the field `name` carries once `opcode` is bound to `slot`.
+fn field(name: &str, slot: &Slot, opcode: u64) -> Result<Field, IsaError> {
+    let [msb, lsb] = slot.bits;
 
-const NAME_PLACEHOLDER: &str = "{name}";
+    // The bounds keep the width and the shifts below inside a word.
+    if msb < lsb || msb >= InstructionWord::BITS {
+        return invalid(format!(
+            "field {name:?} has invalid bits {lsb}..={msb}"
+        ));
+    }
 
-const TOP_KEYS: [&str; 3] = ["types", "rounding_modes", "instructions"];
+    let width = msb - lsb + 1;
+    let kind = match slot.kind {
+        Label::Opcode if fits(opcode, width) => FieldKind::Fixed(opcode),
+        Label::Opcode => {
+            return invalid(format!(
+                "opcode {opcode:#x} of field {name:?} needs more than \
+                 {width} bits"
+            ));
+        }
+        Label::Type => FieldKind::Type,
+        Label::Rounding => FieldKind::Rounding,
+        Label::Bool => FieldKind::Bool,
+        Label::Reserved => FieldKind::Reserved,
+        Label::Register => FieldKind::Register,
+        Label::Immediate => FieldKind::Immediate,
+    };
 
-const ENTRY_KEYS: [&str; 3] = ["name", "assembly", "fields"];
+    Ok(Field {
+        name: name.to_owned(),
+        lsb,
+        width,
+        kind,
+        role: slot.role,
+    })
+}
 
-const FIELD_KEYS: [&str; 5] = ["name", "kind", "msb", "lsb", "value"];
+/// Expands `entry` into a spec by binding its opcode to its format.
+fn expand(
+    entry: Entry,
+    formats: &BTreeMap<String, Format>,
+) -> Result<InstructionSpec, IsaError> {
+    let Some(format) = formats.get(&entry.format) else {
+        return invalid(format!(
+            "instruction {:?} names the unknown format {:?}",
+            entry.name, entry.format
+        ));
+    };
+    let mut fields = Vec::with_capacity(format.fields.len());
+
+    for (name, slot) in &format.fields {
+        fields.push(field(name, slot, entry.opcode)?);
+    }
+
+    // The codec walks the fields in bit order.
+    fields.sort_by_key(|field| std::cmp::Reverse(field.lsb));
+
+    let (mask, pattern) = fixed_pattern(&fields);
+
+    Ok(InstructionSpec {
+        name: entry.name,
+        operation: entry.operation,
+        behavior: entry.behavior,
+        fields,
+        mask,
+        pattern,
+    })
+}
+
+fn fixed_pattern(fields: &[Field]) -> (u64, u64) {
+    let mut mask = 0;
+    let mut pattern = 0;
+
+    // Reserved bits are left out of the mask, so the decoder accepts any value
+    // there while the encoder (which starts from the pattern) writes zero.
+    for field in fields {
+        if let FieldKind::Fixed(value) = field.kind {
+            mask |= width_mask(field.width) << field.lsb;
+            pattern |= value << field.lsb;
+        }
+    }
+
+    (mask, pattern)
+}
+
+fn invalid<T>(message: impl Into<String>) -> Result<T, IsaError> {
+    Err(IsaError::Invalid(message.into()))
+}
 
 /// Error returned when the ISA table cannot be loaded.
 #[derive(Debug)]
 pub enum IsaError {
     /// The table cannot be read.
     Io(std::io::Error),
-    /// The table is not valid TOML.
+    /// The table does not match the schema of the loader.
     Parse(toml::de::Error),
-    /// The table is readable but does not describe a usable ISA.
+    /// The table matches the schema but cannot be expanded into words.
     Invalid(String),
 }
 
@@ -86,8 +161,8 @@ impl Isa {
     ///
     /// # Errors
     ///
-    /// Returns [`IsaError`] if the table cannot be read, cannot be parsed, or
-    /// does not describe a usable ISA.
+    /// Returns [`IsaError`] if the table cannot be read, does not match the
+    /// schema, or cannot be expanded into instruction words.
     pub fn load() -> Result<Self, IsaError> {
         let source = fs::read_to_string(Self::path())?;
 
@@ -95,460 +170,483 @@ impl Isa {
     }
 
     fn parse(source: &str) -> Result<Self, IsaError> {
-        let document = toml::from_str::<Table>(source)?;
-
-        check_keys(&document, &TOP_KEYS, "isa")?;
-
+        let Table {
+            types,
+            rounding,
+            format,
+            instruction,
+        } = toml::from_str::<Table>(source)?;
         let mut isa = Self {
-            types: mapping(&document, "types", "isa")?,
-            roundings: mapping(&document, "rounding_modes", "isa")?,
-            instructions: Vec::new(),
+            types,
+            roundings: rounding,
+            instructions: Vec::with_capacity(instruction.len()),
         };
 
-        isa.load_instructions(&document)?;
+        for entry in instruction {
+            isa.instructions.push(expand(entry, &format)?);
+        }
 
         Ok(isa)
     }
+}
 
-    fn load_instructions(&mut self, document: &Table) -> Result<(), IsaError> {
-        let instructions = array(document, "instructions", "isa")?;
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
 
-        if instructions.is_empty() {
-            return invalid("isa: instructions must not be empty");
-        }
+    use iss_schema::{FieldRole, Operation, TypeClass, TypeInfo};
 
-        let mut names: Vec<&str> = Vec::new();
+    use crate::isa::Type;
+    use crate::isa::spec::{FieldKind, InstructionSpec, fits};
+    use crate::isa::word::InstructionWord;
+    use crate::regs::Regs;
 
-        for (index, value) in instructions.iter().enumerate() {
-            let context = format!("instructions[{index}]");
-            let Some(entry) = value.as_table() else {
-                return invalid(format!("{context}: expected a table"));
+    use super::{Format, Isa, IsaError, Label, Slot, Table};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Placeholder every assembly template uses for the instruction name.
+    const NAME_PLACEHOLDER: &str = "{name}";
+
+    fn spec_of<'a>(isa: &'a Isa, name: &str) -> Option<&'a InstructionSpec> {
+        isa.instructions.iter().find(|spec| spec.name == name)
+    }
+
+    /// Returns the error of the table with the first `from` replaced by `to`.
+    fn error_of(
+        from: &str,
+        to: &str,
+    ) -> Result<IsaError, Box<dyn std::error::Error>> {
+        let source = fs::read_to_string(Isa::path())?;
+        let edited = source.replacen(from, to, 1);
+
+        assert_ne!(edited, source, "the table lacks {from:?}");
+
+        Isa::parse(&edited)
+            .err()
+            .ok_or_else(|| format!("the table with {to:?} loaded").into())
+    }
+
+    /// Returns the labels of the `{...}` placeholders of `assembly`.
+    fn placeholders(assembly: &str) -> Result<Vec<&str>, String> {
+        let mut labels = Vec::new();
+        let mut rest = assembly;
+
+        while let Some((_, after)) = rest.split_once('{') {
+            let Some((label, tail)) = after.split_once('}') else {
+                return Err(format!("unclosed placeholder in {assembly:?}"));
             };
 
-            check_keys(entry, &ENTRY_KEYS, &context)?;
+            labels.push(label);
+            rest = tail;
+        }
 
-            let name = string(entry, "name", &context)?;
+        Ok(labels)
+    }
 
-            if names.contains(&name) {
-                return invalid(format!(
-                    "{context}: duplicate instruction {name:?}"
+    /// Verifies that `layout` assembles the name and only fields it declares.
+    fn check_format(name: &str, layout: &Format) -> Result<(), String> {
+        let Format { assembly, fields } = layout;
+
+        if !assembly.contains(NAME_PLACEHOLDER) {
+            return Err(format!("format {name} does not assemble {{name}}"));
+        }
+
+        for label in placeholders(assembly)? {
+            if label != "name" && !fields.contains_key(label) {
+                return Err(format!(
+                    "format {name} assembles the unknown placeholder \
+                     {{{label}}}"
                 ));
             }
-
-            names.push(name);
-
-            let spec = self.instruction(name, &context, entry)?;
-            let fixed = (spec.mask, spec.pattern);
-
-            if let Some(other) = self
-                .instructions
-                .iter()
-                .find(|other| overlaps((other.mask, other.pattern), fixed))
-            {
-                return invalid(format!(
-                    "{context}: encoding overlaps {:?}",
-                    other.name
-                ));
-            }
-
-            self.instructions.push(spec);
         }
 
         Ok(())
     }
 
-    fn instruction(
-        &self,
+    /// Verifies that `width` can store every `code` of its table.
+    fn check_codes(
         name: &str,
-        context: &str,
-        entry: &Table,
-    ) -> Result<InstructionSpec, IsaError> {
-        let assembly = string(entry, "assembly", context)?;
-
-        if !assembly.contains(NAME_PLACEHOLDER) {
-            return invalid(format!(
-                "{context}: assembly lacks {NAME_PLACEHOLDER:?}"
-            ));
-        }
-
-        let values = array(entry, "fields", context)?;
-
-        if values.is_empty() {
-            return invalid(format!("{context}: fields must not be empty"));
-        }
-
-        let fields = self.fields(context, values)?;
-
-        check_placeholders(context, assembly, &fields)?;
-
-        let (mask, pattern) = fixed_pattern(&fields);
-
-        Ok(InstructionSpec {
-            name: name.to_owned(),
-            fields,
-            mask,
-            pattern,
-        })
-    }
-
-    fn fields(
-        &self,
-        context: &str,
-        values: &[Value],
-    ) -> Result<Vec<Field>, IsaError> {
-        let mut covered = vec![false; InstructionWord::BITS as usize];
-        let mut fields: Vec<Field> = Vec::new();
-
-        for (index, value) in values.iter().enumerate() {
-            let context = format!("{context}.fields[{index}]");
-            let Some(entry) = value.as_table() else {
-                return invalid(format!("{context}: expected a table"));
-            };
-
-            let field = self.field(&context, entry)?;
-
-            if fields.iter().any(|other| other.name == field.name) {
-                return invalid(format!(
-                    "{context}: duplicate field {:?}",
-                    field.name
+        width: u32,
+        codes: impl Iterator<Item = u64>,
+    ) -> Result<(), String> {
+        for code in codes {
+            if !fits(code, width) {
+                return Err(format!(
+                    "field {name} is {width} bits wide and cannot store \
+                     the code {code}"
                 ));
             }
-
-            for bit in field.lsb..field.lsb + field.width {
-                if covered[bit as usize] {
-                    return invalid(format!("{context}: overlaps bit {bit}"));
-                }
-
-                covered[bit as usize] = true;
-            }
-
-            fields.push(field);
         }
 
-        if let Some(bit) = covered.iter().position(|covered| !covered) {
-            return invalid(format!("{context}: bit {bit} is uncovered"));
-        }
-
-        Ok(fields)
+        Ok(())
     }
 
-    fn field(&self, context: &str, entry: &Table) -> Result<Field, IsaError> {
-        check_keys(entry, &FIELD_KEYS, context)?;
+    /// Verifies the width `slot` states, the codes it can store, and its role.
+    fn check_slot(
+        name: &str,
+        slot: &Slot,
+        types: &BTreeMap<String, TypeInfo>,
+        roundings: &BTreeMap<String, u64>,
+    ) -> Result<(), String> {
+        let [msb, lsb] = slot.bits;
 
-        let name = string(entry, "name", context)?;
-
-        if name == NAME_KEY {
-            return invalid(format!(
-                "{context}: {NAME_KEY:?} is reserved for the instruction"
+        if msb < lsb {
+            return Err(format!(
+                "field {name} has reversed bits {lsb}..={msb}"
             ));
-        }
-
-        check_identifier(context, NAME_KEY, name)?;
-
-        let msb = position(entry, "msb", context)?;
-        let lsb = position(entry, "lsb", context)?;
-
-        if msb >= InstructionWord::BITS || msb < lsb {
-            return invalid(format!("{context}: invalid bits {lsb}..={msb}"));
         }
 
         let width = msb - lsb + 1;
-        let kind = self.field_kind(context, entry, width)?;
+        let fixed = match slot.kind {
+            Label::Register => Some(Regs::INDEX_BITS),
+            Label::Bool => Some(1),
+            Label::Immediate => Some(u32::BITS),
+            Label::Type => {
+                check_codes(name, width, types.values().map(|info| info.code))?;
+                None
+            }
+            Label::Rounding => {
+                check_codes(name, width, roundings.values().copied())?;
+                None
+            }
+            Label::Opcode | Label::Reserved => None,
+        };
 
-        Ok(Field {
-            name: name.to_owned(),
-            lsb,
-            width,
-            kind,
-        })
-    }
+        if let Some(fixed) = fixed {
+            if width != fixed {
+                return Err(format!(
+                    "field {name} is {width} bits wide, not {fixed}"
+                ));
+            }
+        }
 
-    fn field_kind(
-        &self,
-        context: &str,
-        entry: &Table,
-        width: u32,
-    ) -> Result<FieldKind, IsaError> {
-        let value = fixed_value(context, entry, width)?;
-        let label = optional_string(entry, "kind", context)?;
+        // Only the fields that carry an operand state the direction of it;
+        // which directions an instruction needs stays a layout matter.
+        let operand = matches!(slot.kind, Label::Register | Label::Immediate);
 
-        match (value, label) {
-            (Some(value), None) => Ok(FieldKind::Fixed(value)),
-            (Some(_), Some(_)) => invalid(format!(
-                "{context}: value must not be combined with kind"
+        match (operand, slot.role) {
+            (true, None) => {
+                Err(format!("field {name} carries an operand but no role"))
+            }
+            (false, Some(_)) => Err(format!(
+                "field {name} carries the role {:?} but no operand",
+                slot.kind
             )),
-            (None, None) => {
-                invalid(format!("{context}: a field needs kind or value"))
+            (true, Some(_)) | (false, None) => Ok(()),
+        }
+    }
+
+    fn check_opcode(spec: &InstructionSpec) -> Result<(), String> {
+        let opcodes = spec
+            .fields
+            .iter()
+            .filter(|field| matches!(field.kind, FieldKind::Fixed(_)))
+            .count();
+
+        if opcodes == 1 {
+            Ok(())
+        } else {
+            Err(format!("{} binds {opcodes} opcode fields", spec.name))
+        }
+    }
+
+    /// The name, width, kind and role the table must state for one field.
+    type Expected = (&'static str, u32, FieldKind, Option<FieldRole>);
+
+    fn assert_layout(spec: &InstructionSpec, expected: &[Expected]) {
+        let actual: Vec<(&str, u32, FieldKind, Option<FieldRole>)> = spec
+            .fields
+            .iter()
+            .map(|field| {
+                (field.name.as_str(), field.width, field.kind, field.role)
+            })
+            .collect();
+
+        assert_eq!(actual, expected, "the fields of {}", spec.name);
+    }
+
+    #[test]
+    fn every_format_states_its_assembly_and_field_kinds() -> TestResult {
+        let source = fs::read_to_string(Isa::path())?;
+        let Table {
+            types,
+            rounding,
+            format,
+            ..
+        } = toml::from_str::<Table>(&source)?;
+
+        assert!(!format.is_empty(), "the table has no format");
+
+        for (name, layout) in &format {
+            check_format(name, layout)?;
+
+            for (field, slot) in &layout.fields {
+                check_slot(
+                    &format!("{name}.{field}"),
+                    slot,
+                    &types,
+                    &rounding,
+                )?;
             }
-            (None, Some(label)) => self.operand_kind(context, label, width),
         }
+
+        Ok(())
     }
 
-    fn operand_kind(
-        &self,
-        context: &str,
-        label: &str,
-        width: u32,
-    ) -> Result<FieldKind, IsaError> {
-        match label {
-            "type" => {
-                check_width(&self.types, "types", context, width)?;
+    #[test]
+    fn every_instruction_covers_the_word_without_overlap() -> TestResult {
+        let isa = Isa::load()?;
 
-                Ok(FieldKind::Type)
+        assert!(!isa.instructions.is_empty(), "the table has no instruction");
+
+        for spec in &isa.instructions {
+            check_opcode(spec)?;
+
+            let mut owners = vec![0_usize; InstructionWord::BITS as usize];
+
+            for field in &spec.fields {
+                let end = field.lsb + field.width;
+
+                assert!(
+                    field.width > 0,
+                    "{} {} is empty",
+                    spec.name,
+                    field.name
+                );
+                assert!(
+                    end <= InstructionWord::BITS,
+                    "{} {} ends at bit {end}",
+                    spec.name,
+                    field.name
+                );
+
+                for bit in field.lsb..end {
+                    owners[bit as usize] += 1;
+                }
             }
-            "rounding" => {
-                let table = "rounding_modes";
 
-                check_width(&self.roundings, table, context, width)?;
+            let uncovered = owners.iter().filter(|count| **count == 0).count();
+            let shared = owners.iter().filter(|count| **count > 1).count();
 
-                Ok(FieldKind::Rounding)
+            assert_eq!(
+                (uncovered, shared),
+                (0, 0),
+                "{} leaves {uncovered} bits uncovered and shares {shared}",
+                spec.name
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn instructions_are_named_and_encoded_uniquely() -> TestResult {
+        let isa = Isa::load()?;
+
+        for (index, spec) in isa.instructions.iter().enumerate() {
+            for other in &isa.instructions[index + 1..] {
+                assert_ne!(spec.name, other.name, "duplicate instruction name");
+
+                // A word matches a spec when it agrees on every bit of the
+                // spec's mask, so two specs share an encoding when they pin
+                // the same value at a bit both of them mask.
+                assert_ne!(
+                    (spec.pattern ^ other.pattern) & spec.mask & other.mask,
+                    0,
+                    "{} and {} share an encoding",
+                    spec.name,
+                    other.name
+                );
             }
-            "register" if width == Regs::INDEX_BITS => Ok(FieldKind::Register),
-            "bool" if width == 1 => Ok(FieldKind::Bool),
-            "immediate" if width == IMMEDIATE_BITS => Ok(FieldKind::Immediate),
-            "reserved" => Ok(FieldKind::Reserved),
-            "register" | "bool" | "immediate" => invalid(format!(
-                "{context}: {label} needs a fixed width, found {width}"
-            )),
-            _ => invalid(format!("{context}: unknown kind {label:?}")),
-        }
-    }
-}
-
-fn invalid<T>(message: impl Into<String>) -> Result<T, IsaError> {
-    Err(IsaError::Invalid(message.into()))
-}
-
-fn check_keys(
-    document: &Table,
-    allowed: &[&str],
-    context: &str,
-) -> Result<(), IsaError> {
-    for key in document.keys() {
-        if !allowed.contains(&key.as_str()) {
-            return invalid(format!("{context}: unknown key {key:?}"));
-        }
-    }
-
-    Ok(())
-}
-
-fn string<'a>(
-    document: &'a Table,
-    key: &str,
-    context: &str,
-) -> Result<&'a str, IsaError> {
-    match document.get(key) {
-        Some(Value::String(text)) => Ok(text),
-        Some(_) => invalid(format!("{context}: {key} must be a string")),
-        None => invalid(format!("{context}: missing {key}")),
-    }
-}
-
-fn optional_string<'a>(
-    document: &'a Table,
-    key: &str,
-    context: &str,
-) -> Result<Option<&'a str>, IsaError> {
-    match document.get(key) {
-        Some(Value::String(text)) => Ok(Some(text)),
-        Some(_) => invalid(format!("{context}: {key} must be a string")),
-        None => Ok(None),
-    }
-}
-
-fn integer(
-    document: &Table,
-    key: &str,
-    context: &str,
-) -> Result<u64, IsaError> {
-    let Some(value) = document.get(key) else {
-        return invalid(format!("{context}: missing {key}"));
-    };
-    let Some(value) = value.as_integer() else {
-        return invalid(format!("{context}: {key} must be an integer"));
-    };
-    let Ok(value) = u64::try_from(value) else {
-        return invalid(format!("{context}: {key} must not be negative"));
-    };
-
-    Ok(value)
-}
-
-fn position(
-    document: &Table,
-    key: &str,
-    context: &str,
-) -> Result<u32, IsaError> {
-    let value = integer(document, key, context)?;
-
-    u32::try_from(value).map_err(|_| {
-        IsaError::Invalid(format!("{context}: {key} {value} is out of range"))
-    })
-}
-
-fn array<'a>(
-    document: &'a Table,
-    key: &str,
-    context: &str,
-) -> Result<&'a Vec<Value>, IsaError> {
-    match document.get(key) {
-        Some(Value::Array(items)) => Ok(items),
-        Some(_) => invalid(format!("{context}: {key} must be an array")),
-        None => invalid(format!("{context}: missing {key}")),
-    }
-}
-
-fn mapping(
-    document: &Table,
-    key: &str,
-    context: &str,
-) -> Result<BTreeMap<String, u64>, IsaError> {
-    let Some(value) = document.get(key) else {
-        return invalid(format!("{context}: missing {key}"));
-    };
-    let Some(table) = value.as_table() else {
-        return invalid(format!("{context}: {key} must be a table"));
-    };
-    let mut codes = BTreeMap::new();
-    let mut seen: BTreeMap<u64, &str> = BTreeMap::new();
-
-    for (name, value) in table {
-        let Some(code) = value.as_integer() else {
-            return invalid(format!(
-                "{context}: {key}.{name} must be an integer code"
-            ));
-        };
-        let Ok(code) = u64::try_from(code) else {
-            return invalid(format!(
-                "{context}: {key}.{name} must not be negative"
-            ));
-        };
-
-        if let Some(other) = seen.insert(code, name) {
-            return invalid(format!(
-                "{context}: {key}.{name} and {key}.{other} share code {code}"
-            ));
         }
 
-        codes.insert(name.clone(), code);
+        Ok(())
     }
 
-    Ok(codes)
-}
+    #[test]
+    fn add_and_addi_match_the_documented_encoding_and_codec() -> TestResult {
+        let isa = Isa::load()?;
+        let add = spec_of(&isa, "add").ok_or("the table lacks add")?;
+        let addi = spec_of(&isa, "addi").ok_or("the table lacks addi")?;
+        let input = Some(FieldRole::Input);
+        let output = Some(FieldRole::Output);
 
-fn fixed_value(
-    context: &str,
-    entry: &Table,
-    width: u32,
-) -> Result<Option<u64>, IsaError> {
-    let Some(value) = entry.get("value") else {
-        return Ok(None);
-    };
-    let Some(value) = value.as_integer() else {
-        return invalid(format!("{context}: value must be an integer"));
-    };
-    let Ok(value) = u64::try_from(value) else {
-        return invalid(format!("{context}: value must not be negative"));
-    };
+        assert_layout(
+            add,
+            &[
+                ("opcode", 9, FieldKind::Fixed(0x01), None),
+                ("type", 5, FieldKind::Type, None),
+                ("rounding", 3, FieldKind::Rounding, None),
+                ("sat", 1, FieldKind::Bool, None),
+                ("reserved0", 2, FieldKind::Reserved, None),
+                ("rd", Regs::INDEX_BITS, FieldKind::Register, output),
+                ("rs1", Regs::INDEX_BITS, FieldKind::Register, input),
+                ("rs2", Regs::INDEX_BITS, FieldKind::Register, input),
+                ("reserved1", 26, FieldKind::Reserved, None),
+            ],
+        );
+        assert_layout(
+            addi,
+            &[
+                ("opcode", 9, FieldKind::Fixed(0x02), None),
+                ("type", 5, FieldKind::Type, None),
+                ("rounding", 3, FieldKind::Rounding, None),
+                ("sat", 1, FieldKind::Bool, None),
+                ("reserved0", 2, FieldKind::Reserved, None),
+                ("rd", Regs::INDEX_BITS, FieldKind::Register, output),
+                ("rs1", Regs::INDEX_BITS, FieldKind::Register, input),
+                ("imm", u32::BITS, FieldKind::Immediate, input),
+            ],
+        );
 
-    if fits(value, width) {
-        Ok(Some(value))
-    } else {
-        invalid(format!(
-            "{context}: value {value} does not fit {width} bits"
-        ))
+        // The opcode slot is the only fixed field, so the mask covers it and
+        // the pattern carries the opcode each instruction binds.
+        assert_eq!(
+            (add.mask, add.pattern),
+            (0xff80_0000_0000_0000, 0x0080_0000_0000_0000)
+        );
+        assert_eq!(
+            (addi.mask, addi.pattern),
+            (0xff80_0000_0000_0000, 0x0100_0000_0000_0000)
+        );
+
+        Ok(())
     }
-}
 
-fn check_width(
-    codes: &BTreeMap<String, u64>,
-    table: &str,
-    context: &str,
-    width: u32,
-) -> Result<(), IsaError> {
-    if codes.is_empty() {
-        return invalid(format!("{context}: {table} codes are missing"));
-    }
+    #[test]
+    fn loaded_types_carry_the_documented_metadata() -> TestResult {
+        let isa = Isa::load()?;
+        let rows: [(&str, u64, TypeClass, u32, Option<bool>); 14] = [
+            ("u64", 0, TypeClass::Integer, 64, Some(false)),
+            ("i64", 1, TypeClass::Integer, 64, Some(true)),
+            ("u32", 2, TypeClass::Integer, 32, Some(false)),
+            ("i32", 3, TypeClass::Integer, 32, Some(true)),
+            ("u16", 4, TypeClass::Integer, 16, Some(false)),
+            ("i16", 5, TypeClass::Integer, 16, Some(true)),
+            ("u8", 6, TypeClass::Integer, 8, Some(false)),
+            ("i8", 7, TypeClass::Integer, 8, Some(true)),
+            ("f32", 8, TypeClass::Float, 32, None),
+            ("tf32", 9, TypeClass::Float, 32, None),
+            ("f16", 10, TypeClass::Float, 16, None),
+            ("bf16", 11, TypeClass::Float, 16, None),
+            ("f8e5m2", 12, TypeClass::Float, 8, None),
+            ("f8e4m3", 13, TypeClass::Float, 8, None),
+        ];
 
-    for (name, code) in codes {
-        if !fits(*code, width) {
-            return invalid(format!(
-                "{context}: {table} code {name:?} = {code} does not fit \
-                 {width} bits"
-            ));
+        assert_eq!(isa.types.len(), rows.len());
+
+        for (name, code, class, width, signed) in rows {
+            let kind = Type::from_name(name)
+                .ok_or_else(|| format!("{name} is not a type"))?;
+            let info = isa
+                .types
+                .get(name)
+                .ok_or_else(|| format!("the table lacks {name}"))?;
+
+            assert_eq!(
+                (info.code, info.class, info.width, info.signed),
+                (code, class, width, signed),
+                "type {name}"
+            );
+            assert_eq!(kind.is_float(), class == TypeClass::Float, "{name}");
+            assert_eq!(kind.width(), width, "the width of {name}");
+            assert_eq!(kind.signedness(), signed, "the signedness of {name}");
         }
+
+        Ok(())
     }
 
-    Ok(())
-}
+    #[test]
+    fn loaded_instructions_state_their_operation_and_behavior() -> TestResult {
+        let isa = Isa::load()?;
 
-fn check_identifier(
-    context: &str,
-    key: &str,
-    text: &str,
-) -> Result<(), IsaError> {
-    let mut characters = text.chars();
-    let head = characters
-        .next()
-        .is_some_and(|first| first.is_alphabetic() || first == '_');
-    let tail = characters.all(|rest| rest.is_alphanumeric() || rest == '_');
+        for spec in &isa.instructions {
+            let name = match spec.operation {
+                Operation::Add => "add",
+                Operation::Addi => "addi",
+            };
 
-    if head && tail {
-        return Ok(());
-    }
-
-    invalid(format!("{context}: {key} {text:?} is not an identifier"))
-}
-
-fn check_placeholders(
-    context: &str,
-    assembly: &str,
-    fields: &[Field],
-) -> Result<(), IsaError> {
-    let mut rest = assembly;
-
-    while let Some(start) = rest.find('{') {
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('}') else {
-            return invalid(format!("{context}: unclosed placeholder"));
-        };
-        let label = &after[..end];
-        let known =
-            label == NAME_KEY || fields.iter().any(|field| field.name == label);
-
-        if !known {
-            return invalid(format!(
-                "{context}: assembly placeholder {{{label}}} has no field"
-            ));
+            assert_eq!(spec.name, name, "the operation of {}", spec.name);
+            assert!(
+                !spec.behavior.summary.trim().is_empty(),
+                "{} has no summary",
+                spec.name
+            );
+            assert!(
+                !spec.behavior.pseudocode.trim().is_empty(),
+                "{} has no pseudocode",
+                spec.name
+            );
         }
 
-        rest = &after[end + 1..];
+        Ok(())
     }
 
-    Ok(())
-}
+    #[test]
+    fn structural_errors_are_parse_errors() -> TestResult {
+        let cases = [
+            ("unknown type key", "width = 64", "width = 64, align = 8"),
+            ("missing type code", "code = 0, ", ""),
+            ("unknown field kind", "kind = \"bool\"", "kind = \"flag\""),
+            (
+                "unknown format key",
+                "[format.rr]",
+                "[format.rr]\nextra = 1",
+            ),
+            (
+                "unknown slot key",
+                "kind = \"bool\"",
+                "kind = \"bool\", align = 8",
+            ),
+            (
+                "unknown entry key",
+                "operation = \"add\"",
+                "operation = \"add\"\ncycles = 1",
+            ),
+            (
+                "unknown behavior key",
+                "summary = \"Add two typed register operands.\"",
+                "summary = \"Add two typed register operands.\"\nflags = 0",
+            ),
+            (
+                "unknown operation",
+                "operation = \"add\"",
+                "operation = \"sub\"",
+            ),
+        ];
 
-fn fixed_pattern(fields: &[Field]) -> (u64, u64) {
-    let mut mask = 0;
-    let mut pattern = 0;
-
-    // Reserved bits are left out of the mask, so the decoder accepts any value
-    // there while the encoder (which starts from the pattern) writes zero.
-    for field in fields {
-        if let FieldKind::Fixed(value) = field.kind {
-            mask |= width_mask(field.width) << field.lsb;
-            pattern |= value << field.lsb;
+        for (case, from, to) in cases {
+            assert!(
+                matches!(error_of(from, to)?, IsaError::Parse(_)),
+                "{case}: unexpected error"
+            );
         }
+
+        Ok(())
     }
 
-    (mask, pattern)
-}
+    #[test]
+    fn invalid_bits_and_opcodes_are_rejected() -> TestResult {
+        let cases = [
+            ("reversed bits", "bits = [63, 55]", "bits = [55, 63]"),
+            ("bits past the word", "bits = [63, 55]", "bits = [64, 55]"),
+            (
+                "opcode wider than its field",
+                "opcode = 0x01",
+                "opcode = 0x200",
+            ),
+            ("unknown format", "format = \"rr\"", "format = \"rx\""),
+        ];
 
-/// Returns whether one instruction word can match both patterns.
-const fn overlaps(first: (u64, u64), second: (u64, u64)) -> bool {
-    let (first_mask, first_pattern) = first;
-    let (second_mask, second_pattern) = second;
+        for (case, from, to) in cases {
+            assert!(
+                matches!(error_of(from, to)?, IsaError::Invalid(_)),
+                "{case}: unexpected error"
+            );
+        }
 
-    (first_pattern ^ second_pattern) & first_mask & second_mask == 0
+        Ok(())
+    }
 }

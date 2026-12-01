@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use iss_schema::{Behavior, FieldRole, Operation, TypeInfo};
+
 use super::word::InstructionWord;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FieldKind {
     Fixed(u64),
     /// Bits that carry neither identity nor an operand; any value decodes.
@@ -16,17 +18,22 @@ pub(super) enum FieldKind {
     Immediate,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub(super) struct Field {
     pub(super) name: String,
     pub(super) lsb: u32,
     pub(super) width: u32,
     pub(super) kind: FieldKind,
+    /// Direction of the register or immediate operand the field carries,
+    /// when it carries one.
+    pub(super) role: Option<FieldRole>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub(super) struct InstructionSpec {
     pub(super) name: String,
+    pub(super) operation: Operation,
+    pub(super) behavior: Behavior,
     pub(super) fields: Vec<Field>,
     pub(super) mask: u64,
     pub(super) pattern: u64,
@@ -35,12 +42,10 @@ pub(super) struct InstructionSpec {
 /// The instruction set of the simulated core, read from a TOML table.
 #[derive(Debug)]
 pub struct Isa {
-    pub(super) types: BTreeMap<String, u64>,
+    pub(super) types: BTreeMap<String, TypeInfo>,
     pub(super) roundings: BTreeMap<String, u64>,
     pub(super) instructions: Vec<InstructionSpec>,
 }
-
-pub(super) const IMMEDIATE_BITS: u32 = u32::BITS;
 
 pub(super) const fn width_mask(width: u32) -> u64 {
     if width >= InstructionWord::BITS {

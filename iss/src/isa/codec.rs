@@ -124,7 +124,8 @@ impl Isa {
         word: InstructionWord,
     ) -> Result<Instruction, DecodeError> {
         let bits = word.to_bits();
-        // The loader rejects overlapping encodings, so at most one matches.
+        // The table states non-overlapping encodings, which its tests check,
+        // so at most one matches.
         let spec = self
             .instructions
             .iter()
@@ -182,7 +183,7 @@ impl Isa {
     fn operand_bits(&self, field: &Field, operand: Operand) -> Option<u64> {
         let value = match (field.kind, operand) {
             (FieldKind::Type, Operand::Type(kind)) => {
-                *self.types.get(kind.name())?
+                self.types.get(kind.name())?.code
             }
             (FieldKind::Rounding, Operand::Rounding(mode)) => {
                 *self.roundings.get(mode.name())?
@@ -224,8 +225,13 @@ impl Isa {
     }
 
     fn type_of(&self, field: &Field, code: u64) -> Result<Type, DecodeError> {
-        let name =
-            name_of(&self.types, code).ok_or(DecodeError::InvalidEncoding)?;
+        let name = self
+            .types
+            .iter()
+            .find_map(|(name, info)| {
+                (info.code == code).then_some(name.as_str())
+            })
+            .ok_or(DecodeError::InvalidEncoding)?;
 
         Type::from_name(name).ok_or_else(|| missing_operand(field))
     }
@@ -479,16 +485,18 @@ mod tests {
     /// and immediate of the field width maps, and a fixed field carries its
     /// own value, so only `Type` and `Rounding` fields can have one.
     fn unmapped_code(isa: &Isa, field: &Field) -> Option<u64> {
-        let codes = match field.kind {
-            FieldKind::Type => &isa.types,
-            FieldKind::Rounding => &isa.roundings,
+        let codes: Vec<u64> = match field.kind {
+            FieldKind::Type => {
+                isa.types.values().map(|info| info.code).collect()
+            }
+            FieldKind::Rounding => isa.roundings.values().copied().collect(),
             FieldKind::Fixed(_)
             | FieldKind::Reserved
             | FieldKind::Register
             | FieldKind::Bool
             | FieldKind::Immediate => return None,
         };
-        let used: BTreeSet<u64> = codes.values().copied().collect();
+        let used: BTreeSet<u64> = codes.into_iter().collect();
 
         // The table uses at most `used.len()` codes, so one of the first
         // `used.len() + 1` codes of the width is free unless the table fills
@@ -517,6 +525,27 @@ mod tests {
                 }
             }
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn words_match_the_documented_layout() -> TestResult {
+        let isa = Isa::load()?;
+        let add = add(Type::U64, RoundingMode::None, false, 1, 2, 3);
+        let addi =
+            addi(Type::U64, RoundingMode::None, false, 1, 2, 0xdead_beef);
+
+        // opcode 0x01 at bit 55, rd at 38, rs1 at 32, rs2 at 26.
+        assert_eq!(
+            isa.encode(&add).map(InstructionWord::to_bits),
+            Some(0x0080_0042_0c00_0000)
+        );
+        // opcode 0x02 at bit 55, rd at 38, rs1 at 32, imm at 0.
+        assert_eq!(
+            isa.encode(&addi).map(InstructionWord::to_bits),
+            Some(0x0100_0042_dead_beef)
+        );
 
         Ok(())
     }

@@ -1,20 +1,20 @@
-[types]
-u64 = 0
-i64 = 1
-u32 = 2
-i32 = 3
-u16 = 4
-i16 = 5
-u8 = 6
-i8 = 7
-f32 = 8
-tf32 = 9
-f16 = 10
-bf16 = 11
-f8e5m2 = 12
-f8e4m3 = 13
+[type]
+u64 = { code = 0, class = "integer", width = 64, signed = false }
+i64 = { code = 1, class = "integer", width = 64, signed = true }
+u32 = { code = 2, class = "integer", width = 32, signed = false }
+i32 = { code = 3, class = "integer", width = 32, signed = true }
+u16 = { code = 4, class = "integer", width = 16, signed = false }
+i16 = { code = 5, class = "integer", width = 16, signed = true }
+u8 = { code = 6, class = "integer", width = 8, signed = false }
+i8 = { code = 7, class = "integer", width = 8, signed = true }
+f32 = { code = 8, class = "float", width = 32 }
+tf32 = { code = 9, class = "float", width = 32 }
+f16 = { code = 10, class = "float", width = 16 }
+bf16 = { code = 11, class = "float", width = 16 }
+f8e5m2 = { code = 12, class = "float", width = 8 }
+f8e4m3 = { code = 13, class = "float", width = 8 }
 
-[rounding_modes]
+[rounding]
 none = 0
 rne = 1
 rtz = 2
@@ -22,31 +22,59 @@ rdn = 3
 rup = 4
 rmm = 5
 
-[[instructions]]
-name = "add"
+[format.rr]
 assembly = "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {rs2}"
-fields = [
-    { name = "opcode", msb = 63, lsb = 55, value = 0x01 },
-    { name = "type", kind = "type", msb = 54, lsb = 50 },
-    { name = "rounding", kind = "rounding", msb = 49, lsb = 47 },
-    { name = "sat", kind = "bool", msb = 46, lsb = 46 },
-    { name = "reserved0", kind = "reserved", msb = 45, lsb = 44},
-    { name = "rd", kind = "register", msb = 43, lsb = 38 },
-    { name = "rs1", kind = "register", msb = 37, lsb = 32 },
-    { name = "rs2", kind = "register", msb = 31, lsb = 26 },
-    { name = "reserved1", kind = "reserved", msb = 25, lsb = 0 },
-]
 
-[[instructions]]
-name = "addi"
+[format.rr.fields]
+opcode = { kind = "opcode", bits = [63, 55] }
+type = { kind = "type", bits = [54, 50] }
+rounding = { kind = "rounding", bits = [49, 47] }
+sat = { kind = "bool", bits = [46, 46] }
+reserved0 = { kind = "reserved", bits = [45, 44] }
+rd = { kind = "register", bits = [43, 38], role = "output" }
+rs1 = { kind = "register", bits = [37, 32], role = "input" }
+rs2 = { kind = "register", bits = [31, 26], role = "input" }
+reserved1 = { kind = "reserved", bits = [25, 0] }
+
+[format.ri]
 assembly = "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {imm}"
-fields = [
-    { name = "opcode", msb = 63, lsb = 55, value = 0x02 },
-    { name = "type", kind = "type", msb = 54, lsb = 50 },
-    { name = "rounding", kind = "rounding", msb = 49, lsb = 47 },
-    { name = "sat", kind = "bool", msb = 46, lsb = 46 },
-    { name = "reserved0", kind = "reserved", msb = 45, lsb = 44},
-    { name = "rd", kind = "register", msb = 43, lsb = 38 },
-    { name = "rs1", kind = "register", msb = 37, lsb = 32 },
-    { name = "imm", kind = "immediate", msb = 31, lsb = 0 },
-]
+
+[format.ri.fields]
+opcode = { kind = "opcode", bits = [63, 55] }
+type = { kind = "type", bits = [54, 50] }
+rounding = { kind = "rounding", bits = [49, 47] }
+sat = { kind = "bool", bits = [46, 46] }
+reserved0 = { kind = "reserved", bits = [45, 44] }
+rd = { kind = "register", bits = [43, 38], role = "output" }
+rs1 = { kind = "register", bits = [37, 32], role = "input" }
+imm = { kind = "immediate", bits = [31, 0], role = "input" }
+
+[[instruction]]
+name = "add"
+format = "rr"
+opcode = 0x01
+operation = "add"
+
+[instruction.behavior]
+summary = "Add two typed register operands."
+pseudocode = """
+a = read_gpr(type, rs1)
+b = read_gpr(type, rs2)
+r = add(type, rounding, sat, a, b)
+write_gpr(rd, type, r)
+"""
+
+[[instruction]]
+name = "addi"
+format = "ri"
+opcode = 0x02
+operation = "addi"
+
+[instruction.behavior]
+summary = "Add a typed register operand and an immediate."
+pseudocode = """
+a = read_gpr(type, rs1)
+b = read_immediate(type, imm)
+r = add(type, rounding, sat, a, b)
+write_gpr(rd, type, r)
+"""
