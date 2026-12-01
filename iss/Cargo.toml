@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 iss-schema = { path = "schema" }
+rustc_apfloat = "=0.2.3"
 toml = "0.8"
 
 [lints]

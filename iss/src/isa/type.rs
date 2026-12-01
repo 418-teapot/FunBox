@@ -27,9 +27,9 @@ pub enum Type {
     F16,
     /// Brain floating point: binary16 with 8 significand bits.
     Bf16,
-    /// OCP FP8 E5M2 floating point.
+    /// FP8 E5M2 floating point.
     F8e5m2,
-    /// OCP FP8 E4M3 floating point.
+    /// FP8 E4M3 floating point.
     F8e4m3,
 }
 
