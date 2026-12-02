@@ -8,6 +8,9 @@ mod spec;
 mod r#type;
 mod word;
 
+#[cfg(test)]
+mod test;
+
 pub use self::codec::DecodeError;
 pub use self::instruction::Instruction;
 pub use self::parser::IsaError;
