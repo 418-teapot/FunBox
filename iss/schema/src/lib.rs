@@ -118,6 +118,8 @@ pub enum TypeClass {
     Integer,
     /// An IEEE 754 or OCP floating-point value.
     Float,
+    /// A one-bit truth value, which has no arithmetic.
+    Bool,
 }
 
 /// One type of the `[type]` table, beyond the code a format stores.
@@ -130,6 +132,7 @@ pub struct TypeInfo {
     pub class: TypeClass,
     /// Width of the value in bits, which the encoding does not carry.
     pub width: u32,
-    /// Whether an integer type is signed; float types have no sign.
+    /// Whether the type is a signed integer, or `None` for a type of any
+    /// other class: neither a float nor a `bool` has a sign of its own.
     pub signed: Option<bool>,
 }

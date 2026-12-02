@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn loaded_types_carry_the_documented_metadata() -> TestResult {
         let isa = Isa::load()?;
-        let rows: [(&str, u64, TypeClass, u32, Option<bool>); 14] = [
+        let rows: [(&str, u64, TypeClass, u32, Option<bool>); 21] = [
             ("u64", 0, TypeClass::Integer, 64, Some(false)),
             ("i64", 1, TypeClass::Integer, 64, Some(true)),
             ("u32", 2, TypeClass::Integer, 32, Some(false)),
@@ -531,8 +531,15 @@ mod tests {
             ("tf32", 9, TypeClass::Float, 32, None),
             ("f16", 10, TypeClass::Float, 16, None),
             ("bf16", 11, TypeClass::Float, 16, None),
-            ("f8e5m2", 12, TypeClass::Float, 8, None),
-            ("f8e4m3", 13, TypeClass::Float, 8, None),
+            ("f8e8m0fnu", 12, TypeClass::Float, 8, None),
+            ("f8e5m2", 13, TypeClass::Float, 8, None),
+            ("f8e5m2fnuz", 14, TypeClass::Float, 8, None),
+            ("f8e4m3fn", 15, TypeClass::Float, 8, None),
+            ("f8e4m3fnuz", 16, TypeClass::Float, 8, None),
+            ("f6e3m2fn", 17, TypeClass::Float, 6, None),
+            ("f6e2m3fn", 18, TypeClass::Float, 6, None),
+            ("f4e2m1fn", 19, TypeClass::Float, 4, None),
+            ("bool", 31, TypeClass::Bool, 1, None),
         ];
 
         assert_eq!(isa.types.len(), rows.len());
@@ -551,6 +558,11 @@ mod tests {
                 "type {name}"
             );
             assert_eq!(kind.is_float(), class == TypeClass::Float, "{name}");
+            assert_eq!(
+                kind.is_integer(),
+                class == TypeClass::Integer,
+                "{name}"
+            );
             assert_eq!(kind.width(), width, "the width of {name}");
             assert_eq!(kind.signedness(), signed, "the signedness of {name}");
         }

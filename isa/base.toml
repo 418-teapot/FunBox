@@ -11,8 +11,15 @@ f32 = { code = 8, class = "float", width = 32 }
 tf32 = { code = 9, class = "float", width = 32 }
 f16 = { code = 10, class = "float", width = 16 }
 bf16 = { code = 11, class = "float", width = 16 }
-f8e5m2 = { code = 12, class = "float", width = 8 }
-f8e4m3 = { code = 13, class = "float", width = 8 }
+f8e8m0fnu = {code = 12, class = "float", width = 8}
+f8e5m2 = { code = 13, class = "float", width = 8 }
+f8e5m2fnuz = {code = 14, class = "float", width = 8}
+f8e4m3fn = { code = 15, class = "float", width = 8 }
+f8e4m3fnuz = {code = 16, class = "float", width = 8}
+f6e3m2fn = {code = 17, class = "float", width = 6}
+f6e2m3fn = {code = 18, class = "float", width = 6}
+f4e2m1fn = {code = 19, class = "float", width = 4}
+bool = {code = 31, class = "bool", width = 1}
 
 [rounding]
 none = 0

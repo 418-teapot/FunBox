@@ -49,7 +49,8 @@ impl std::error::Error for ExecuteError {}
 /// # Errors
 ///
 /// Returns [`ExecuteError::InvalidRounding`] for a floating-point instruction
-/// without a rounding mode; `regs` is left unchanged.
+/// without a rounding mode, and [`ExecuteError::UnsupportedType`] for a type
+/// that adds to nothing; `regs` is left unchanged.
 pub fn execute(
     instruction: Instruction,
     regs: &mut Regs,
@@ -126,6 +127,11 @@ fn add(
         );
     }
 
-    // Every type without integer semantics is a float, handled above.
-    integer::add(kind, lhs, rhs, sat)
+    if kind.is_integer() {
+        return integer::add(kind, lhs, rhs, sat);
+    }
+
+    // A type of no arithmetic class, `bool` today, adds to nothing; it must
+    // not fall through to the integer addition of its width.
+    Err(ExecuteError::UnsupportedType(kind))
 }

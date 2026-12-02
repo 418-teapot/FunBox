@@ -379,7 +379,7 @@ mod tests {
 
     use super::{Field, FieldKind, InstructionSpec, width_mask};
 
-    const TYPES: [Type; 14] = [
+    const TYPES: [Type; 21] = [
         Type::U64,
         Type::I64,
         Type::U32,
@@ -392,8 +392,15 @@ mod tests {
         Type::Tf32,
         Type::F16,
         Type::Bf16,
+        Type::F8e8m0fnu,
         Type::F8e5m2,
-        Type::F8e4m3,
+        Type::F8e5m2fnuz,
+        Type::F8e4m3fn,
+        Type::F8e4m3fnuz,
+        Type::F6e3m2fn,
+        Type::F6e2m3fn,
+        Type::F4e2m1fn,
+        Type::Bool,
     ];
 
     const ROUNDINGS: [RoundingMode; 6] = [
@@ -546,6 +553,33 @@ mod tests {
             isa.encode(&addi).map(InstructionWord::to_bits),
             Some(0x0100_0042_dead_beef)
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn type_codes_are_the_codes_of_the_table() -> TestResult {
+        let isa = Isa::load()?;
+
+        // The type field of `words_match_the_documented_layout` carries the
+        // code the table states for the type: `f8e5m2` moved to 13, the last
+        // float to 19, and `bool` to 31, which only a five-bit field holds.
+        let cases = [
+            (Type::F8e5m2, 0x00b4_8042_0c00_0000_u64),
+            (Type::F4e2m1fn, 0x00cc_8042_0c00_0000),
+            (Type::Bool, 0x00fc_8042_0c00_0000),
+        ];
+
+        for (kind, expected) in cases {
+            let instruction = add(kind, RoundingMode::Rne, false, 1, 2, 3);
+
+            assert_eq!(
+                isa.encode(&instruction).map(InstructionWord::to_bits),
+                Some(expected),
+                "the word of a {kind:?} add"
+            );
+            assert_round_trip(&isa, &instruction)?;
+        }
 
         Ok(())
     }

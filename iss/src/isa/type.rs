@@ -27,10 +27,24 @@ pub enum Type {
     F16,
     /// Brain floating point: binary16 with 8 significand bits.
     Bf16,
+    /// FP8 E8M0: an unsigned scale with a NaN and no infinities.
+    F8e8m0fnu,
     /// FP8 E5M2 floating point.
     F8e5m2,
-    /// FP8 E4M3 floating point.
-    F8e4m3,
+    /// FP8 E5M2 with a NaN and no infinities, biased away from zero.
+    F8e5m2fnuz,
+    /// FP8 E4M3FN: two NaN encodings (0x7f and 0xff), no infinities.
+    F8e4m3fn,
+    /// FP8 E4M3 with a NaN and no infinities, biased away from zero.
+    F8e4m3fnuz,
+    /// FP6 E3M2 with no infinities and no NaNs.
+    F6e3m2fn,
+    /// FP6 E2M3 with no infinities and no NaNs.
+    F6e2m3fn,
+    /// FP4 E2M1 with no infinities and no NaNs.
+    F4e2m1fn,
+    /// A one-bit truth value, which carries no arithmetic.
+    Bool,
 }
 
 impl Type {
@@ -43,8 +57,30 @@ impl Type {
                 | Self::Tf32
                 | Self::F16
                 | Self::Bf16
+                | Self::F8e8m0fnu
                 | Self::F8e5m2
-                | Self::F8e4m3
+                | Self::F8e5m2fnuz
+                | Self::F8e4m3fn
+                | Self::F8e4m3fnuz
+                | Self::F6e3m2fn
+                | Self::F6e2m3fn
+                | Self::F4e2m1fn
+        )
+    }
+
+    /// Returns whether the type is an integer type.
+    #[must_use]
+    pub const fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::I64
+                | Self::U64
+                | Self::I32
+                | Self::U32
+                | Self::I16
+                | Self::U16
+                | Self::I8
+                | Self::U8
         )
     }
 
@@ -55,11 +91,21 @@ impl Type {
             Self::I64 | Self::U64 => 64,
             Self::I32 | Self::U32 | Self::F32 | Self::Tf32 => 32,
             Self::I16 | Self::U16 | Self::F16 | Self::Bf16 => 16,
-            Self::I8 | Self::U8 | Self::F8e5m2 | Self::F8e4m3 => 8,
+            Self::I8
+            | Self::U8
+            | Self::F8e8m0fnu
+            | Self::F8e5m2
+            | Self::F8e5m2fnuz
+            | Self::F8e4m3fn
+            | Self::F8e4m3fnuz => 8,
+            Self::F6e3m2fn | Self::F6e2m3fn => 6,
+            Self::F4e2m1fn => 4,
+            Self::Bool => 1,
         }
     }
 
-    /// Returns whether an integer type is signed, or `None` for a float.
+    /// Returns whether an integer type is signed, or `None` for a float or a
+    /// boolean.
     #[must_use]
     pub(crate) const fn signedness(self) -> Option<bool> {
         match self {
@@ -69,8 +115,15 @@ impl Type {
             | Self::Tf32
             | Self::F16
             | Self::Bf16
+            | Self::F8e8m0fnu
             | Self::F8e5m2
-            | Self::F8e4m3 => None,
+            | Self::F8e5m2fnuz
+            | Self::F8e4m3fn
+            | Self::F8e4m3fnuz
+            | Self::F6e3m2fn
+            | Self::F6e2m3fn
+            | Self::F4e2m1fn
+            | Self::Bool => None,
         }
     }
 
@@ -88,8 +141,15 @@ impl Type {
             Self::Tf32 => "tf32",
             Self::F16 => "f16",
             Self::Bf16 => "bf16",
+            Self::F8e8m0fnu => "f8e8m0fnu",
             Self::F8e5m2 => "f8e5m2",
-            Self::F8e4m3 => "f8e4m3",
+            Self::F8e5m2fnuz => "f8e5m2fnuz",
+            Self::F8e4m3fn => "f8e4m3fn",
+            Self::F8e4m3fnuz => "f8e4m3fnuz",
+            Self::F6e3m2fn => "f6e3m2fn",
+            Self::F6e2m3fn => "f6e2m3fn",
+            Self::F4e2m1fn => "f4e2m1fn",
+            Self::Bool => "bool",
         }
     }
 
@@ -107,8 +167,15 @@ impl Type {
             "tf32" => Self::Tf32,
             "f16" => Self::F16,
             "bf16" => Self::Bf16,
+            "f8e8m0fnu" => Self::F8e8m0fnu,
             "f8e5m2" => Self::F8e5m2,
-            "f8e4m3" => Self::F8e4m3,
+            "f8e5m2fnuz" => Self::F8e5m2fnuz,
+            "f8e4m3fn" => Self::F8e4m3fn,
+            "f8e4m3fnuz" => Self::F8e4m3fnuz,
+            "f6e3m2fn" => Self::F6e3m2fn,
+            "f6e2m3fn" => Self::F6e2m3fn,
+            "f4e2m1fn" => Self::F4e2m1fn,
+            "bool" => Self::Bool,
             _ => return None,
         })
     }

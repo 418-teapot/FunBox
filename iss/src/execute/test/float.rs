@@ -1,11 +1,27 @@
-//! Public execution tests of the floating-point types, and the kernel tests
-//! behind them.
+//! Execution tests of the floating-point types.
+
+use std::cmp::Ordering;
 
 use crate::execute::ExecuteError;
 use crate::execute::execute;
 use crate::execute::float::add as float_add;
 use crate::isa::{Instruction, RoundingMode, Type};
 use crate::regs::Regs;
+
+const FLOATS: [Type; 12] = [
+    Type::F32,
+    Type::Tf32,
+    Type::F16,
+    Type::Bf16,
+    Type::F8e8m0fnu,
+    Type::F8e5m2,
+    Type::F8e5m2fnuz,
+    Type::F8e4m3fn,
+    Type::F8e4m3fnuz,
+    Type::F6e3m2fn,
+    Type::F6e2m3fn,
+    Type::F4e2m1fn,
+];
 
 fn rejected_register_add(kind: Type, rounding: RoundingMode) -> Instruction {
     Instruction::Add {
@@ -32,14 +48,6 @@ fn rejected_immediate_add(kind: Type, rounding: RoundingMode) -> Instruction {
 
 #[test]
 fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() {
-    let kinds = [
-        Type::F32,
-        Type::Tf32,
-        Type::F16,
-        Type::Bf16,
-        Type::F8e5m2,
-        Type::F8e4m3,
-    ];
     let forms = [
         (
             "add",
@@ -49,7 +57,7 @@ fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() {
     ];
 
     for (form, build) in forms {
-        for kind in kinds {
+        for kind in FLOATS {
             let mut regs = Regs::RESET;
             let mut reference = Regs::RESET;
 
@@ -139,18 +147,21 @@ fn rounded_addi(
 }
 
 #[test]
-fn every_float_format_adds_one_and_one_to_two_through_execute() {
-    // 1.0 and 2.0 hand-encoded per format, with the low bits of the word
-    // as the format lays them out. The `addi` immediate carries junk above
-    // the format width where there is room for it, so only the format bits
-    // can produce the expected result.
+fn every_float_adds_one_and_one_to_two_through_execute() {
+    // The `addi` immediate carries junk above the format width.
     let cases = [
         (Type::F32, 0x3f80_0000_u64, 0x4000_0000_u64, 0x3f80_0000_u32),
         (Type::Tf32, 0x3f80_0000, 0x4000_0000, 0x3f80_0000),
         (Type::F16, 0x3c00, 0x4000, 0xdead_3c00),
         (Type::Bf16, 0x3f80, 0x4000, 0xdead_3f80),
         (Type::F8e5m2, 0x3c, 0x40, 0xdead_be3c),
-        (Type::F8e4m3, 0x38, 0x40, 0xdead_be38),
+        (Type::F8e4m3fn, 0x38, 0x40, 0xdead_be38),
+        (Type::F8e5m2fnuz, 0x40, 0x44, 0xdead_be40),
+        (Type::F8e4m3fnuz, 0x40, 0x48, 0xdead_be40),
+        (Type::F8e8m0fnu, 0x7f, 0x80, 0xdead_be7f),
+        (Type::F6e3m2fn, 0x0c, 0x10, 0xdead_becc),
+        (Type::F6e2m3fn, 0x08, 0x10, 0xdead_bec8),
+        (Type::F4e2m1fn, 0x2, 0x4, 0xdead_be02),
     ];
 
     for (kind, one, two, imm) in cases {
@@ -169,8 +180,7 @@ fn every_float_format_adds_one_and_one_to_two_through_execute() {
 
 #[test]
 fn rounding_and_saturation_reach_the_float_kernels() {
-    // 1.0 + 2^-24 is a tie between 1.0 and 1.0 + 2^-23: rounding up
-    // takes the larger neighbour, ties-to-even keeps 1.0.
+    // 1.0 + 2^-24 ties between 1.0 and 1.0 + 2^-23.
     let (one, tie) = (0x3f80_0000_u64, 0x3380_0000_u64);
     let cases = [
         (RoundingMode::Rup, 0x3f80_0001_u64),
@@ -185,13 +195,13 @@ fn rounding_and_saturation_reach_the_float_kernels() {
         );
     }
 
-    // 240 + 240 overflows plain E4M3: unsaturated it becomes the infinity
-    // 0x78, saturated the largest finite 0x77.
-    for (sat, expected) in [(false, 0x78_u64), (true, 0x77)] {
+    // 448 + 448 overflows to the canonical NaN 0x7f, or to the largest value
+    // under `sat`.
+    for (sat, expected) in [(false, 0x7f_u64), (true, 0x7e)] {
         assert_eq!(
-            rounded_add(Type::F8e4m3, RoundingMode::Rne, sat, 0x77, 0x77),
+            rounded_add(Type::F8e4m3fn, RoundingMode::Rne, sat, 0x7e, 0x7e),
             expected,
-            "f8e4m3 240 + 240 (sat {sat})"
+            "f8e4m3fn 448 + 448 (sat {sat})"
         );
     }
 }
@@ -205,8 +215,7 @@ const ROUNDINGS: [RoundingMode; 5] = [
     RoundingMode::Rmm,
 ];
 
-/// Asserts the exact result bits of `lhs + rhs`, as hand-computed from the
-/// format definition.
+/// Asserts the exact result bits of `lhs + rhs`.
 #[track_caller]
 fn check(
     kind: Type,
@@ -224,29 +233,9 @@ fn check(
 }
 
 #[test]
-fn one_plus_one_is_two_in_every_format() {
-    // 1.0 + 1.0 = 2.0, hand-encoded per format: the exponent field is
-    // tapped once and the mantissa stays zero.
-    let cases = [
-        (Type::F32, 0x3f80_0000_u64, 0x4000_0000_u64),
-        (Type::Tf32, 0x3f80_0000, 0x4000_0000),
-        (Type::F16, 0x3c00, 0x4000),
-        (Type::Bf16, 0x3f80, 0x4000),
-        (Type::F8e5m2, 0x3c, 0x40),
-        (Type::F8e4m3, 0x38, 0x40),
-    ];
-
-    for (kind, one, two) in cases {
-        check(kind, RoundingMode::Rne, one, one, false, two);
-    }
-}
-
-#[test]
 fn rounding_modes_break_ties_differently() {
-    // Each row sums to a value exactly halfway between two neighbours, so
-    // each mode shows its rule; entries are [rne, rtz, rdn, rup, rmm].
+    // Each row ties; entries are [rne, rtz, rdn, rup, rmm].
     let cases = [
-        // 1.0 + 2^-24, a tie between 1.0 and 1 + 2^-23.
         (
             Type::F32,
             0x3f80_0000_u64,
@@ -259,8 +248,6 @@ fn rounding_modes_break_ties_differently() {
                 0x3f80_0001,
             ],
         ),
-        // -(1.0 + 2^-24), the same tie below zero: rounding down and
-        // rounding away from zero now pick the larger magnitude.
         (
             Type::F32,
             0xbf80_0000,
@@ -273,7 +260,6 @@ fn rounding_modes_break_ties_differently() {
                 0xbf80_0001,
             ],
         ),
-        // 1.0 + 2^-11, a tie between 1.0 and 1 + 2^-10 in TF32.
         (
             Type::Tf32,
             0x3f80_0000,
@@ -286,8 +272,7 @@ fn rounding_modes_break_ties_differently() {
                 0x3f80_2000,
             ],
         ),
-        // 1.0 + 2^-4, a tie between 0x38 and 0x39 in plain E4M3.
-        (Type::F8e4m3, 0x38, 0x18, [0x38, 0x38, 0x38, 0x39, 0x39]),
+        (Type::F8e4m3fn, 0x38, 0x18, [0x38, 0x38, 0x38, 0x39, 0x39]),
     ];
 
     for (kind, lhs, rhs, expected) in cases {
@@ -299,8 +284,7 @@ fn rounding_modes_break_ties_differently() {
 
 #[test]
 fn operands_ignore_high_bits_and_results_are_zero_extended() {
-    // 1.0 with junk above the format width, or in the ignored low TF32
-    // bits, must behave like a clean 1.0, and the result carries no junk.
+    // Junk above the format width or in the ignored TF32 bits must not show.
     let cases = [
         (
             Type::F32,
@@ -311,10 +295,14 @@ fn operands_ignore_high_bits_and_results_are_zero_extended() {
         (Type::F16, 0xdead_beef_0000_3c00, 0x3c00, 0x4000),
         (Type::Bf16, 0xffff_ffff_0000_3f80, 0x3f80, 0x4000),
         (Type::F8e5m2, 0xffff_ffff_ffff_ff3c, 0x3c, 0x40),
-        (Type::F8e4m3, 0xffff_ffff_ffff_ff38, 0x38, 0x40),
-        // 1.5 (0x3fc00000) with junk in the low 13 bits, plus 1.0 = 2.5,
-        // whose TF32 word ends in 13 zero bits.
         (Type::Tf32, 0xffff_ffff_3fc0_1fff, 0x3f80_0000, 0x4020_0000),
+        (Type::F8e4m3fn, 0xffff_ffff_ffff_ff38, 0x38, 0x40),
+        (Type::F8e5m2fnuz, 0xffff_ffff_ffff_ff40, 0x40, 0x44),
+        (Type::F8e4m3fnuz, 0xffff_ffff_ffff_ff40, 0x40, 0x48),
+        (Type::F8e8m0fnu, 0xffff_ffff_ffff_ff7f, 0x7f, 0x80),
+        (Type::F6e3m2fn, 0xffff_ffff_ffff_ff4c, 0x0c, 0x10),
+        (Type::F6e2m3fn, 0xffff_ffff_ffff_ffc8, 0x08, 0x10),
+        (Type::F4e2m1fn, 0xffff_ffff_ffff_ffe2, 0x2, 0x4),
     ];
 
     for (kind, lhs, rhs, expected) in cases {
@@ -324,12 +312,6 @@ fn operands_ignore_high_bits_and_results_are_zero_extended() {
 
 #[test]
 fn subnormals_are_preserved() {
-    // Plain E4M3 keeps denormals: 2^-9 + 2^-9 = 2^-8, and 2^-7 + (-2^-9)
-    // stays denormal at 3 * 2^-9.
-    check(Type::F8e4m3, RoundingMode::Rne, 0x01, 0x01, false, 0x02);
-    check(Type::F8e4m3, RoundingMode::Rne, 0x04, 0x81, false, 0x03);
-    // The smallest denormal of every remaining format, doubled: 0x1
-    // carries an exponent field of zero and a single fraction bit.
     check(
         Type::F32,
         RoundingMode::Rne,
@@ -341,8 +323,6 @@ fn subnormals_are_preserved() {
     check(Type::F16, RoundingMode::Rne, 0x0001, 0x0001, false, 0x0002);
     check(Type::Bf16, RoundingMode::Rne, 0x0001, 0x0001, false, 0x0002);
     check(Type::F8e5m2, RoundingMode::Rne, 0x01, 0x01, false, 0x02);
-    // The same for TF32, whose smallest denormal is 0x2000 in the f32
-    // word layout.
     check(
         Type::Tf32,
         RoundingMode::Rne,
@@ -351,12 +331,14 @@ fn subnormals_are_preserved() {
         false,
         0x0000_4000,
     );
+    check(Type::F8e4m3fn, RoundingMode::Rne, 0x01, 0x01, false, 0x02);
+    // 2^-7 + (-2^-9) stays denormal, at 3 * 2^-9.
+    check(Type::F8e4m3fn, RoundingMode::Rne, 0x04, 0x81, false, 0x03);
 }
 
 #[test]
 fn nan_results_carry_the_canonical_pattern() {
-    // Inf + (-Inf) is an invalid operation, and every format answers it
-    // with its positive canonical NaN, whatever payload the operands had.
+    // Every NaN result is the positive canonical pattern.
     let cases = [
         (Type::F32, 0x7f80_0000_u64, 0xff80_0000_u64, 0x7fc0_0000_u64),
         (Type::F32, 0x7fc1_2345, 0x3f80_0000, 0x7fc0_0000),
@@ -364,8 +346,9 @@ fn nan_results_carry_the_canonical_pattern() {
         (Type::F16, 0x7c00, 0xfc00, 0x7e00),
         (Type::Bf16, 0x7f80, 0xff80, 0x7fc0),
         (Type::F8e5m2, 0x7c, 0xfc, 0x7e),
-        (Type::F8e4m3, 0x78, 0xf8, 0x7c),
-        (Type::F8e4m3, 0x7f, 0x38, 0x7c),
+        // E4M3FN canonicalizes both NaN encodings, 0x7f and 0xff, to 0x7f.
+        (Type::F8e4m3fn, 0x7f, 0x38, 0x7f),
+        (Type::F8e4m3fn, 0xff, 0x38, 0x7f),
     ];
 
     for (kind, lhs, rhs, nan) in cases {
@@ -376,41 +359,45 @@ fn nan_results_carry_the_canonical_pattern() {
 
 #[test]
 fn satfinite_saturates_finite_overflow_only() {
-    // Adding the largest finite value to itself overflows: without `sat`
-    // the result is an infinity, with `sat` the largest finite value of
-    // the same sign.
+    // With `sat` a finite overflow is the largest value; without it the sum
+    // stays unsaturated, as an infinity or as a NaN.
     let cases = [
         (Type::F32, 0x7f7f_ffff_u64, 0x7f80_0000_u64, 0x7f7f_ffff_u64),
         (Type::Tf32, 0x7f7f_e000, 0x7f80_0000, 0x7f7f_e000),
         (Type::F16, 0x7bff, 0x7c00, 0x7bff),
         (Type::Bf16, 0x7f7f, 0x7f80, 0x7f7f),
         (Type::F8e5m2, 0x7b, 0x7c, 0x7b),
-        (Type::F8e4m3, 0x77, 0x78, 0x77),
-        // The negative side saturates to the negative largest finite.
-        (Type::F8e4m3, 0xf7, 0xf8, 0xf7),
+        // E4M3FN reports the overflow as the canonical NaN 0x7f, or as the
+        // largest value.
+        (Type::F8e4m3fn, 0x7e, 0x7f, 0x7e),
     ];
 
-    for (kind, largest, infinity, saturated) in cases {
-        check(kind, RoundingMode::Rne, largest, largest, false, infinity);
+    for (kind, largest, unsaturated, saturated) in cases {
+        check(
+            kind,
+            RoundingMode::Rne,
+            largest,
+            largest,
+            false,
+            unsaturated,
+        );
         check(kind, RoundingMode::Rne, largest, largest, true, saturated);
     }
 
-    // Rounding toward zero or toward negative infinity on a positive
-    // overflow lands on the largest finite value already, so `sat`
-    // changes nothing: the result is 0x77 either way.
-    for rounding in [RoundingMode::Rtz, RoundingMode::Rdn] {
-        check(Type::F8e4m3, rounding, 0x77, 0x77, false, 0x77);
-        check(Type::F8e4m3, rounding, 0x77, 0x77, true, 0x77);
-    }
+    check(Type::F8e4m3fn, RoundingMode::Rne, 0x7e, 0x60, false, 0x7f);
+    check(Type::F8e4m3fn, RoundingMode::Rne, 0x7e, 0x60, true, 0x7e);
+
+    // The saturation keeps the sign of the sum, the NaN does not.
+    check(Type::F8e4m3fn, RoundingMode::Rne, 0xfe, 0xfe, false, 0x7f);
+    check(Type::F8e4m3fn, RoundingMode::Rne, 0xfe, 0xfe, true, 0xfe);
 }
 
 #[test]
 fn unsupported_types_are_rejected() {
-    // A type the kernel does not compute on is unsupported, whether or not
-    // the instruction would have rounded.
     let cases = [
         (Type::U64, RoundingMode::Rne),
         (Type::I8, RoundingMode::None),
+        (Type::Bool, RoundingMode::Rne),
     ];
 
     for (kind, rounding) in cases {
@@ -431,10 +418,569 @@ fn satfinite_keeps_a_genuine_infinity() {
         (Type::F16, 0x7c00, 0x3c00),
         (Type::Bf16, 0x7f80, 0x3f80),
         (Type::F8e5m2, 0xfc, 0xbc),
-        (Type::F8e4m3, 0x78, 0x38),
     ];
 
     for (kind, infinity, one) in cases {
         check(kind, RoundingMode::Rne, infinity, one, true, infinity);
+    }
+}
+
+#[test]
+fn exact_zero_sums_take_their_sign_from_the_operands_and_the_rounding() {
+    // 1.0 + (-1.0) is +0, except that rounding down makes it -0.
+    let cases = [(Type::F8e4m3fn, 0x38_u64, 0xb8_u64, 0x80_u64)];
+
+    for (kind, one, negative_one, negative_zero) in cases {
+        for rounding in ROUNDINGS {
+            let zero = if rounding == RoundingMode::Rdn {
+                negative_zero
+            } else {
+                0
+            };
+
+            check(kind, rounding, one, negative_one, false, zero);
+        }
+    }
+
+    // A zero sum takes the sign of its zero operands, or of the rounding.
+    for sat in [false, true] {
+        check(Type::F8e4m3fn, RoundingMode::Rne, 0x80, 0x80, sat, 0x80);
+        check(Type::F8e4m3fn, RoundingMode::Rne, 0x00, 0x00, sat, 0x00);
+        check(Type::F8e4m3fn, RoundingMode::Rne, 0x00, 0x80, sat, 0x00);
+        check(Type::F8e4m3fn, RoundingMode::Rdn, 0x00, 0x80, sat, 0x80);
+        check(Type::F4e2m1fn, RoundingMode::Rne, 0x08, 0x08, sat, 0x08);
+        check(Type::F4e2m1fn, RoundingMode::Rdn, 0x00, 0x08, sat, 0x08);
+    }
+}
+
+#[test]
+fn e4m3_rounds_up_to_its_nan_pattern_only_without_sat() {
+    // 448 + 32 is 480, which rounds to the canonical NaN 0x7f; truncation
+    // keeps it out of reach.
+    check(Type::F8e4m3fn, RoundingMode::Rtz, 0x7e, 0x60, false, 0x7e);
+    check(Type::F8e4m3fn, RoundingMode::Rtz, 0x7e, 0x60, true, 0x7e);
+    check(Type::F8e4m3fn, RoundingMode::Rne, 0x7e, 0x01, false, 0x7e);
+    check(Type::F8e4m3fn, RoundingMode::Rne, 0x7e, 0x01, true, 0x7e);
+}
+
+#[test]
+fn e4m3fnuz_rounds_midpoints() {
+    // 1 + 2^-4 ties between 1.0 and 1.125.
+    let cases = [
+        (0x20_u64, [0x40_u64, 0x40, 0x40, 0x41, 0x41]),
+        (0x28, [0x41, 0x41, 0x41, 0x41, 0x41]),
+    ];
+
+    for (addend, expected) in cases {
+        for (rounding, want) in ROUNDINGS.into_iter().zip(expected) {
+            check(Type::F8e4m3fnuz, rounding, 0x40, addend, false, want);
+        }
+    }
+
+    // The same tie below zero.
+    for (rounding, want) in ROUNDINGS
+        .into_iter()
+        .zip([0xc0_u64, 0xc0, 0xc1, 0xc0, 0xc1])
+    {
+        check(Type::F8e4m3fnuz, rounding, 0xc0, 0xa0, false, want);
+    }
+}
+
+#[test]
+fn e5m2fnuz_rounds_midpoints() {
+    // 1 + 2^-3 ties between 1.0 and 1.25.
+    let cases = [
+        (0x34_u64, [0x40_u64, 0x40, 0x40, 0x41, 0x41]),
+        (0x38, [0x41, 0x41, 0x41, 0x41, 0x41]),
+    ];
+
+    for (addend, expected) in cases {
+        for (rounding, want) in ROUNDINGS.into_iter().zip(expected) {
+            check(Type::F8e5m2fnuz, rounding, 0x40, addend, false, want);
+        }
+    }
+
+    // The same tie below zero.
+    for (rounding, want) in ROUNDINGS
+        .into_iter()
+        .zip([0xc0_u64, 0xc0, 0xc1, 0xc0, 0xc1])
+    {
+        check(Type::F8e5m2fnuz, rounding, 0xc0, 0xb4, false, want);
+    }
+}
+
+#[test]
+fn e8m0fnu_rounds_midpoints() {
+    // Midpoints of neighbouring powers of two; a one-bit significand ties up.
+    let ties = [
+        (0x7f_u64, 0x7e_u64, [0x80_u64, 0x7f, 0x7f, 0x80, 0x80]),
+        (0x80, 0x7f, [0x81, 0x80, 0x80, 0x81, 0x81]),
+    ];
+
+    for (lhs, rhs, expected) in ties {
+        for (rounding, want) in ROUNDINGS.into_iter().zip(expected) {
+            check(Type::F8e8m0fnu, rounding, lhs, rhs, false, want);
+        }
+    }
+}
+
+/// An exact integer model of a finite-only format, independent of the crate.
+struct FixedFormat {
+    kind: Type,
+    exp_bits: u32,
+    frac_bits: u32,
+}
+
+impl FixedFormat {
+    fn width(&self) -> u32 {
+        1 + self.exp_bits + self.frac_bits
+    }
+
+    fn decode(&self, bits: u64) -> (bool, u64) {
+        let negative = bits >> (self.width() - 1) == 1;
+        let exponent =
+            (bits >> self.frac_bits) & ((1_u64 << self.exp_bits) - 1);
+        let fraction = bits & ((1_u64 << self.frac_bits) - 1);
+
+        if exponent == 0 {
+            (negative, fraction)
+        } else {
+            let significand = (1_u64 << self.frac_bits) + fraction;
+
+            (negative, significand << (exponent - 1))
+        }
+    }
+
+    /// The count of the largest finite value of the format.
+    fn largest(&self) -> u64 {
+        self.decode((1_u64 << (self.width() - 1)) - 1).1
+    }
+
+    fn positive_bits(&self, magnitude: u64) -> u64 {
+        let found: Vec<u64> = (0..(1_u64 << (self.width() - 1)))
+            .filter(|bits| self.decode(*bits) == (false, magnitude))
+            .collect();
+
+        assert_eq!(found.len(), 1, "{magnitude} is not a value of the format");
+
+        found[0]
+    }
+
+    /// Rounds a count to the format; a finite-only format has one answer for a
+    /// sum out of range, whatever `sat` says.
+    fn round(
+        &self,
+        magnitude: u64,
+        negative: bool,
+        rounding: RoundingMode,
+    ) -> u64 {
+        let sign = u64::from(negative) << (self.width() - 1);
+
+        if magnitude == 0 {
+            return sign;
+        }
+
+        let leading = u64::BITS - magnitude.leading_zeros();
+        let unit = 1_u64 << leading.saturating_sub(1 + self.frac_bits);
+        let (steps, lost) = (magnitude / unit, magnitude % unit);
+
+        let away_from_zero = lost > 0
+            && match rounding {
+                RoundingMode::Rdn => negative,
+                RoundingMode::Rup => !negative,
+                RoundingMode::Rne => {
+                    lost * 2 > unit || (lost * 2 == unit && steps % 2 == 1)
+                }
+                RoundingMode::Rmm => lost * 2 >= unit,
+                // The kernel reports a missing rounding mode before it adds.
+                RoundingMode::None | RoundingMode::Rtz => false,
+            };
+        let rounded =
+            ((steps + u64::from(away_from_zero)) * unit).min(self.largest());
+
+        sign | self.positive_bits(rounded)
+    }
+
+    fn add(&self, rounding: RoundingMode, lhs: u64, rhs: u64) -> u64 {
+        let (lhs_negative, lhs) = self.decode(lhs);
+        let (rhs_negative, rhs) = self.decode(rhs);
+
+        let (negative, magnitude) = match (lhs_negative, rhs_negative) {
+            (true, true) => (true, lhs + rhs),
+            (false, false) => (false, lhs + rhs),
+            (true, false) | (false, true) => match lhs.cmp(&rhs) {
+                Ordering::Greater => (lhs_negative, lhs - rhs),
+                Ordering::Less => (rhs_negative, rhs - lhs),
+                Ordering::Equal => (rounding == RoundingMode::Rdn, 0),
+            },
+        };
+
+        self.round(magnitude, negative, rounding)
+    }
+}
+
+const FINITE_ONLY: [FixedFormat; 3] = [
+    FixedFormat {
+        kind: Type::F6e3m2fn,
+        exp_bits: 3,
+        frac_bits: 2,
+    },
+    FixedFormat {
+        kind: Type::F6e2m3fn,
+        exp_bits: 2,
+        frac_bits: 3,
+    },
+    FixedFormat {
+        kind: Type::F4e2m1fn,
+        exp_bits: 2,
+        frac_bits: 1,
+    },
+];
+
+#[test]
+fn every_sum_of_the_narrow_formats_matches_an_exact_reference() {
+    for format in FINITE_ONLY {
+        for lhs in 0..(1_u32 << format.width()) {
+            for rhs in 0..(1_u32 << format.width()) {
+                for rounding in ROUNDINGS {
+                    let expected =
+                        format.add(rounding, u64::from(lhs), u64::from(rhs));
+
+                    for sat in [false, true] {
+                        assert_eq!(
+                            float_add(
+                                format.kind,
+                                rounding,
+                                u64::from(lhs),
+                                u64::from(rhs),
+                                sat
+                            ),
+                            Ok(expected),
+                            "{:?} {lhs:#x} + {rhs:#x} ({rounding:?}, sat {sat})",
+                            format.kind,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn addi_of_the_narrow_formats_matches_the_exact_reference() {
+    for format in FINITE_ONLY {
+        let junk = 0xdead_be00_u32;
+
+        for lhs in 0..(1_u32 << format.width()) {
+            for rhs in 0..(1_u32 << format.width()) {
+                let expected = format.add(
+                    RoundingMode::Rne,
+                    u64::from(lhs),
+                    u64::from(rhs),
+                );
+
+                assert_eq!(
+                    rounded_addi(
+                        format.kind,
+                        RoundingMode::Rne,
+                        false,
+                        u64::from(lhs),
+                        junk | rhs
+                    ),
+                    expected,
+                    "{:?} {lhs:#x} + {rhs:#x} through addi",
+                    format.kind,
+                );
+            }
+        }
+    }
+}
+
+/// An exact integer model of an FNUZ format, independent of the crate.
+struct FnuzFormat {
+    kind: Type,
+    exp_bits: u32,
+    frac_bits: u32,
+}
+
+impl FnuzFormat {
+    const fn width(&self) -> u32 {
+        1 + self.exp_bits + self.frac_bits
+    }
+
+    const fn nan(&self) -> u64 {
+        1 << (self.width() - 1)
+    }
+
+    const fn zero() -> u64 {
+        0
+    }
+
+    fn decode(&self, bits: u64) -> Option<(bool, u64)> {
+        if bits == self.nan() {
+            return None;
+        }
+
+        let negative = bits >> (self.width() - 1) == 1;
+        let exponent =
+            (bits >> self.frac_bits) & ((1_u64 << self.exp_bits) - 1);
+        let fraction = bits & ((1_u64 << self.frac_bits) - 1);
+
+        Some((
+            negative,
+            if exponent == 0 {
+                fraction
+            } else {
+                ((1_u64 << self.frac_bits) + fraction) << (exponent - 1)
+            },
+        ))
+    }
+
+    /// The count of the largest finite value of the format.
+    fn largest(&self) -> u64 {
+        match self.decode((1_u64 << (self.width() - 1)) - 1) {
+            Some((_, magnitude)) => magnitude,
+            None => unreachable!("the largest encoding is not the NaN"),
+        }
+    }
+
+    fn encode(&self, negative: bool, magnitude: u64) -> u64 {
+        let sign = u64::from(negative) << (self.width() - 1);
+
+        if magnitude == 0 {
+            return sign | Self::zero();
+        }
+
+        let field = if magnitude < (1_u64 << self.frac_bits) {
+            0
+        } else {
+            let leading = u64::BITS - magnitude.leading_zeros();
+
+            u64::from(leading) - u64::from(self.frac_bits)
+        };
+        let fraction = if field == 0 {
+            magnitude
+        } else {
+            (magnitude >> (field - 1)) - (1_u64 << self.frac_bits)
+        };
+
+        sign | (field << self.frac_bits) | fraction
+    }
+
+    fn add(
+        &self,
+        rounding: RoundingMode,
+        lhs: u64,
+        rhs: u64,
+        sat: bool,
+    ) -> u64 {
+        let (Some((lhs_negative, lhs)), Some((rhs_negative, rhs))) =
+            (self.decode(lhs), self.decode(rhs))
+        else {
+            return self.nan();
+        };
+
+        let (negative, magnitude) = match (lhs_negative, rhs_negative) {
+            (true, true) => (true, lhs + rhs),
+            (false, false) => (false, lhs + rhs),
+            // Equal counts are the one zero; the larger count keeps its sign.
+            (true, false) | (false, true) => match lhs.cmp(&rhs) {
+                Ordering::Greater => (lhs_negative, lhs - rhs),
+                Ordering::Less => (rhs_negative, rhs - lhs),
+                Ordering::Equal => (rounding == RoundingMode::Rdn, 0),
+            },
+        };
+
+        if magnitude == 0 {
+            return Self::zero();
+        }
+
+        let largest = self.largest();
+
+        let leading = u64::BITS - magnitude.leading_zeros();
+        let unit = 1_u64 << leading.saturating_sub(1 + self.frac_bits);
+        let (steps, lost) = (magnitude / unit, magnitude % unit);
+
+        let away_from_zero = lost > 0
+            && match rounding {
+                RoundingMode::Rdn => negative,
+                RoundingMode::Rup => !negative,
+                RoundingMode::Rne => {
+                    lost * 2 > unit || (lost * 2 == unit && steps % 2 == 1)
+                }
+                RoundingMode::Rmm => lost * 2 >= unit,
+                // The kernel reports a missing rounding mode before it adds.
+                RoundingMode::None | RoundingMode::Rtz => false,
+            };
+        let rounded = (steps + u64::from(away_from_zero)) * unit;
+
+        if rounded > largest {
+            // No infinity: the NaN unless `sat` or truncation keeps the boundary
+            // value.
+            let toward_zero = matches!(
+                (rounding, negative),
+                (RoundingMode::Rtz, _)
+                    | (RoundingMode::Rdn, false)
+                    | (RoundingMode::Rup, true)
+            );
+
+            return if sat || toward_zero {
+                self.encode(negative, largest)
+            } else {
+                self.nan()
+            };
+        }
+
+        self.encode(negative, rounded)
+    }
+}
+
+const FNUZ: [FnuzFormat; 2] = [
+    FnuzFormat {
+        kind: Type::F8e4m3fnuz,
+        exp_bits: 4,
+        frac_bits: 3,
+    },
+    FnuzFormat {
+        kind: Type::F8e5m2fnuz,
+        exp_bits: 5,
+        frac_bits: 2,
+    },
+];
+
+#[test]
+fn every_sum_of_the_fnuz_formats_matches_an_exact_reference() {
+    for format in FNUZ {
+        for lhs in 0..(1_u32 << format.width()) {
+            for rhs in 0..(1_u32 << format.width()) {
+                for rounding in ROUNDINGS {
+                    for sat in [false, true] {
+                        let (lhs, rhs) = (u64::from(lhs), u64::from(rhs));
+
+                        assert_eq!(
+                            float_add(format.kind, rounding, lhs, rhs, sat),
+                            Ok(format.add(rounding, lhs, rhs, sat)),
+                            "{:?} {lhs:#x} + {rhs:#x} ({rounding:?}, sat {sat})",
+                            format.kind,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn addi_of_the_fnuz_formats_matches_the_exact_reference() {
+    for format in FNUZ {
+        let junk = 0xdead_be00_u32;
+
+        for lhs in 0..(1_u32 << format.width()) {
+            for rhs in 0..(1_u32 << format.width()) {
+                let (lhs, rhs) = (u64::from(lhs), u64::from(rhs));
+
+                assert_eq!(
+                    rounded_addi(
+                        format.kind,
+                        RoundingMode::Rne,
+                        false,
+                        lhs,
+                        junk | u32::try_from(rhs).unwrap_or(0)
+                    ),
+                    format.add(RoundingMode::Rne, lhs, rhs, false),
+                    "{:?} {lhs:#x} + {rhs:#x} through addi",
+                    format.kind,
+                );
+            }
+        }
+    }
+}
+
+/// An exact integer model of E8M0, independent of the crate.
+struct E8m0;
+
+impl E8m0 {
+    const NAN: u64 = 0xff;
+    const LARGEST: u64 = 0xfe;
+
+    fn add(rounding: RoundingMode, lhs: u64, rhs: u64, sat: bool) -> u64 {
+        if lhs == Self::NAN || rhs == Self::NAN {
+            return Self::NAN;
+        }
+
+        // `2^a + 2^b` ties between `2^top` and `2^(top + 1)` only at a gap of 1.
+        let (top, gap) = (lhs.max(rhs), lhs.abs_diff(rhs));
+        let rounded = if gap == 0 {
+            top + 1
+        } else {
+            match rounding {
+                RoundingMode::Rne | RoundingMode::Rmm => {
+                    top + u64::from(gap == 1)
+                }
+                RoundingMode::Rup => top + 1,
+                RoundingMode::Rtz | RoundingMode::Rdn | RoundingMode::None => {
+                    top
+                }
+            }
+        };
+
+        if rounded > Self::LARGEST {
+            // No infinity: the NaN unless `sat` or truncation keeps the boundary
+            // value.
+            let toward_zero =
+                matches!(rounding, RoundingMode::Rtz | RoundingMode::Rdn);
+
+            return if sat || toward_zero {
+                Self::LARGEST
+            } else {
+                Self::NAN
+            };
+        }
+
+        rounded
+    }
+}
+
+#[test]
+fn every_sum_of_e8m0_matches_an_exact_reference() {
+    const WIDTH: u32 = 8;
+
+    for lhs in 0..(1_u32 << WIDTH) {
+        for rhs in 0..(1_u32 << WIDTH) {
+            for rounding in ROUNDINGS {
+                for sat in [false, true] {
+                    let (lhs, rhs) = (u64::from(lhs), u64::from(rhs));
+
+                    assert_eq!(
+                        float_add(Type::F8e8m0fnu, rounding, lhs, rhs, sat),
+                        Ok(E8m0::add(rounding, lhs, rhs, sat)),
+                        "f8e8m0fnu {lhs:#x} + {rhs:#x} ({rounding:?}, sat {sat})",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn addi_of_e8m0_matches_the_exact_reference() {
+    let junk = 0xdead_be00_u32;
+
+    for lhs in 0..(1_u32 << 8) {
+        for rhs in 0..(1_u32 << 8) {
+            let (lhs, rhs) = (u64::from(lhs), u64::from(rhs));
+
+            assert_eq!(
+                rounded_addi(
+                    Type::F8e8m0fnu,
+                    RoundingMode::Rne,
+                    false,
+                    lhs,
+                    junk | u32::try_from(rhs).unwrap_or(0)
+                ),
+                E8m0::add(RoundingMode::Rne, lhs, rhs, false),
+                "f8e8m0fnu {lhs:#x} + {rhs:#x} through addi",
+            );
+        }
     }
 }

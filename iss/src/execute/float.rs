@@ -1,37 +1,18 @@
 //! Floating-point execution kernels.
 //!
-//! A kernel takes raw bit patterns of its target format, zero-extended to 64
-//! bits, and returns the result the same way: the high bits of an operand are
-//! ignored, and the bits above the format width of a result are zero.
+//! Operands carry format bits in a 64-bit word and ignore the bits above the
+//! format width; results zero-extend.
 
 use rustc_apfloat::ieee::{
-    BFloat, Float8E5M2, Half, IeeeFloat, Semantics, Single,
+    BFloat, Float8E4M3FN, Float8E5M2, Half, IeeeFloat, Semantics, Single,
 };
-use rustc_apfloat::{Float, Round, Status, StatusAnd};
+use rustc_apfloat::{ExpInt, Float, Round, Status, StatusAnd};
 
 use super::ExecuteError;
 use crate::isa::{RoundingMode, Type};
 
-/// E4M3: four exponent bits and three stored fraction bits.
-///
-/// Infinities use an all-ones exponent and zero fraction. `PRECISION` defaults
-/// to `4`, including the implicit leading bit; the crate's `Float8E4M3FN` is a
-/// different finite-only format.
-struct Float8E4M3S;
-
-impl Semantics for Float8E4M3S {
-    const BITS: usize = 8;
-    const EXP_BITS: usize = 4;
-}
-
-/// E4M3 values in the crate's compact 8-bit layout.
-type Float8E4M3 = IeeeFloat<Float8E4M3S>;
-
-/// TF32: an 8-bit exponent with a 10-bit significand.
-///
-/// The crate encodes sign, exponent and fraction back to back, so this format
-/// is `1 + 8 + 10 = 19` bits wide and not an f32 word; [`Format`] bridges the
-/// two, which is also where TF32 drops its low 13 bits.
+/// TF32: an 8-bit exponent with a 10-bit significand, packed by the crate to
+/// 19 bits.
 struct Tf32;
 
 impl Semantics for Tf32 {
@@ -40,13 +21,87 @@ impl Semantics for Tf32 {
     const PRECISION: usize = 11;
 }
 
+struct Float6E3M2FN;
+
+impl Semantics for Float6E3M2FN {
+    const BITS: usize = 6;
+    const EXP_BITS: usize = 3;
+    // The all-ones exponent is finite, so every encoding is a value.
+    const MAX_EXP: ExpInt = Self::IEEE_MAX_EXP + 1;
+}
+
+struct Float6E2M3FN;
+
+impl Semantics for Float6E2M3FN {
+    const BITS: usize = 6;
+    const EXP_BITS: usize = 2;
+    const MAX_EXP: ExpInt = Self::IEEE_MAX_EXP + 1;
+}
+
+struct Float4E2M1FN;
+
+impl Semantics for Float4E2M1FN {
+    const BITS: usize = 4;
+    const EXP_BITS: usize = 2;
+    const MAX_EXP: ExpInt = Self::IEEE_MAX_EXP + 1;
+}
+
+struct Float8E4M3FNUZ;
+
+impl Semantics for Float8E4M3FNUZ {
+    const BITS: usize = 9;
+    // One extra exponent bit, for an internal infinity the exchange layout
+    // lacks.
+    const EXP_BITS: usize = 5;
+    const PRECISION: usize = 4;
+    const MIN_EXP: ExpInt = -7;
+    const MAX_EXP: ExpInt = 7;
+}
+
+impl Float8E4M3FNUZ {
+    // The negative zero of the exchange layout, spent on its one NaN.
+    const NAN_ENCODING: u64 = 0x80;
+}
+
+struct Float8E5M2FNUZ;
+
+impl Semantics for Float8E5M2FNUZ {
+    const BITS: usize = 9;
+    const EXP_BITS: usize = 6;
+    const PRECISION: usize = 3;
+    const MIN_EXP: ExpInt = -15;
+    const MAX_EXP: ExpInt = 15;
+}
+
+impl Float8E5M2FNUZ {
+    const NAN_ENCODING: u64 = 0x80;
+}
+
+struct Float8E8M0FNU;
+
+impl Semantics for Float8E8M0FNU {
+    const BITS: usize = 10;
+    // Nine exponent bits plus the sign the exchange scale has no room for.
+    const EXP_BITS: usize = 9;
+    // One significand bit leaves RNE no even candidate, so a tie rounds up.
+    const PRECISION: usize = 1;
+    const MIN_EXP: ExpInt = -127;
+    const MAX_EXP: ExpInt = 127;
+    // The default would shift by a negative count to place the quiet bit.
+    const QNAN_SIGNIFICAND: u128 = 0;
+}
+
+impl Float8E8M0FNU {
+    const NAN_ENCODING: u64 = 0xff;
+}
+
 /// A floating-point format the kernels compute on.
 trait Format: Float {
     /// Mask selecting the operand word bits the format occupies.
     const MASK: u64;
 
-    /// Bit pattern of the positive quiet NaN every NaN result becomes.
-    const CANONICAL_NAN: u64;
+    /// The positive quiet NaN every NaN result becomes; `None` without a NaN.
+    const CANONICAL_NAN: Option<u64>;
 
     fn read(word: u64) -> Self {
         Self::from_bits(widen(word & Self::MASK))
@@ -59,33 +114,34 @@ trait Format: Float {
 
 impl Format for Single {
     const MASK: u64 = 0xffff_ffff;
-    const CANONICAL_NAN: u64 = 0x7fc0_0000;
+    const CANONICAL_NAN: Option<u64> = Some(0x7fc0_0000);
 }
 
 impl Format for Half {
     const MASK: u64 = 0xffff;
-    const CANONICAL_NAN: u64 = 0x7e00;
+    const CANONICAL_NAN: Option<u64> = Some(0x7e00);
 }
 
 impl Format for BFloat {
     const MASK: u64 = 0xffff;
-    const CANONICAL_NAN: u64 = 0x7fc0;
+    const CANONICAL_NAN: Option<u64> = Some(0x7fc0);
 }
 
 impl Format for Float8E5M2 {
     const MASK: u64 = 0xff;
-    const CANONICAL_NAN: u64 = 0x7e;
+    const CANONICAL_NAN: Option<u64> = Some(0x7e);
 }
 
-impl Format for Float8E4M3 {
+impl Format for Float8E4M3FN {
     const MASK: u64 = 0xff;
-    const CANONICAL_NAN: u64 = 0x7c;
+    /// The positive canonical NaN output; 0x7f and 0xff both read as NaN.
+    const CANONICAL_NAN: Option<u64> = Some(0x7f);
 }
 
 impl Format for IeeeFloat<Tf32> {
     /// The f32 word bits a TF32 value keeps; the low 13 bits are ignored.
     const MASK: u64 = 0xffff_e000;
-    const CANONICAL_NAN: u64 = 0x7fc0_0000;
+    const CANONICAL_NAN: Option<u64> = Some(0x7fc0_0000);
 
     fn read(word: u64) -> Self {
         Self::from_bits(widen((word & Self::MASK) >> 13))
@@ -96,12 +152,113 @@ impl Format for IeeeFloat<Tf32> {
     }
 }
 
+const fn low_byte(word: u64) -> u8 {
+    let [low, ..] = word.to_le_bytes();
+
+    low
+}
+
+/// Reads an FNUZ encoding into a layout whose sign bit sits above the exponent.
+fn read_fnuz<F: Float>(exchange: u8, nan_encoding: u64) -> F {
+    if u64::from(exchange) == nan_encoding {
+        F::NAN
+    } else {
+        F::from_bits(widen(
+            (u64::from(exchange) & 0x80) << 1 | (u64::from(exchange) & 0x7f),
+        ))
+    }
+}
+
+fn write_fnuz<F: Float>(value: F, nan_encoding: u64) -> u64 {
+    if !value.is_finite() {
+        return nan_encoding;
+    }
+
+    if value.is_zero() {
+        return 0x00;
+    }
+
+    let internal = narrow(value.to_bits());
+
+    // The sign bit moves down into the exchange layout's top bit.
+    (internal >> 1) & 0x80 | (internal & 0x7f)
+}
+
+impl Format for IeeeFloat<Float8E4M3FNUZ> {
+    const MASK: u64 = 0xff;
+    const CANONICAL_NAN: Option<u64> = Some(Float8E4M3FNUZ::NAN_ENCODING);
+
+    fn read(word: u64) -> Self {
+        read_fnuz(low_byte(word & Self::MASK), Float8E4M3FNUZ::NAN_ENCODING)
+    }
+
+    fn write(self) -> u64 {
+        write_fnuz(self, Float8E4M3FNUZ::NAN_ENCODING)
+    }
+}
+
+impl Format for IeeeFloat<Float8E5M2FNUZ> {
+    const MASK: u64 = 0xff;
+    const CANONICAL_NAN: Option<u64> = Some(Float8E5M2FNUZ::NAN_ENCODING);
+
+    fn read(word: u64) -> Self {
+        read_fnuz(low_byte(word & Self::MASK), Float8E5M2FNUZ::NAN_ENCODING)
+    }
+
+    fn write(self) -> u64 {
+        write_fnuz(self, Float8E5M2FNUZ::NAN_ENCODING)
+    }
+}
+
+impl Format for IeeeFloat<Float8E8M0FNU> {
+    const MASK: u64 = 0xff;
+    const CANONICAL_NAN: Option<u64> = Some(Float8E8M0FNU::NAN_ENCODING);
+
+    fn read(word: u64) -> Self {
+        let exchange = low_byte(word & Self::MASK);
+
+        if u64::from(exchange) == Float8E8M0FNU::NAN_ENCODING {
+            Self::NAN
+        } else {
+            // The encoding counts the exponent up from the smallest value.
+            Self::SMALLEST.scalbn(ExpInt::from(exchange))
+        }
+    }
+
+    fn write(self) -> u64 {
+        if !self.is_finite() {
+            return Float8E8M0FNU::NAN_ENCODING;
+        }
+
+        let Ok(offset) = u64::try_from(self.ilogb() - Self::MIN_EXP) else {
+            // No sum of two values of the format is a zero.
+            return Float8E8M0FNU::NAN_ENCODING;
+        };
+
+        offset
+    }
+}
+
+impl Format for IeeeFloat<Float6E3M2FN> {
+    const MASK: u64 = 0x3f;
+    const CANONICAL_NAN: Option<u64> = None;
+}
+
+impl Format for IeeeFloat<Float6E2M3FN> {
+    const MASK: u64 = 0x3f;
+    const CANONICAL_NAN: Option<u64> = None;
+}
+
+impl Format for IeeeFloat<Float4E2M1FN> {
+    const MASK: u64 = 0xf;
+    const CANONICAL_NAN: Option<u64> = None;
+}
+
 fn widen(bits: u64) -> u128 {
     u128::from(bits)
 }
 
-/// Narrows an accumulator bit pattern; no format is wider than 32 bits, so the
-/// upper bytes are known zero.
+/// Narrows the crate's `u128` pattern; no format is wider than 32 bits.
 const fn narrow(bits: u128) -> u64 {
     let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = bits.to_le_bytes();
 
@@ -120,12 +277,6 @@ const fn round_of(rounding: RoundingMode) -> Option<Round> {
 }
 
 /// Adds two operands of `kind`, returning the zero-extended result bits.
-///
-/// # Errors
-///
-/// Returns [`ExecuteError::UnsupportedType`] for a type that is not a
-/// floating-point format, and [`ExecuteError::InvalidRounding`] for a
-/// floating-point type that came without a rounding mode.
 pub(super) fn add(
     kind: Type,
     rounding: RoundingMode,
@@ -138,8 +289,29 @@ pub(super) fn add(
         Type::Tf32 => compute::<IeeeFloat<Tf32>>(kind, rounding, lhs, rhs, sat),
         Type::F16 => compute::<Half>(kind, rounding, lhs, rhs, sat),
         Type::Bf16 => compute::<BFloat>(kind, rounding, lhs, rhs, sat),
+        Type::F8e8m0fnu => {
+            compute::<IeeeFloat<Float8E8M0FNU>>(kind, rounding, lhs, rhs, sat)
+        }
         Type::F8e5m2 => compute::<Float8E5M2>(kind, rounding, lhs, rhs, sat),
-        Type::F8e4m3 => compute::<Float8E4M3>(kind, rounding, lhs, rhs, sat),
+        Type::F8e5m2fnuz => {
+            compute::<IeeeFloat<Float8E5M2FNUZ>>(kind, rounding, lhs, rhs, sat)
+        }
+        Type::F8e4m3fn => {
+            compute::<Float8E4M3FN>(kind, rounding, lhs, rhs, sat)
+        }
+        Type::F8e4m3fnuz => {
+            compute::<IeeeFloat<Float8E4M3FNUZ>>(kind, rounding, lhs, rhs, sat)
+        }
+        Type::F6e3m2fn => {
+            compute::<IeeeFloat<Float6E3M2FN>>(kind, rounding, lhs, rhs, sat)
+        }
+        Type::F6e2m3fn => {
+            compute::<IeeeFloat<Float6E2M3FN>>(kind, rounding, lhs, rhs, sat)
+        }
+        Type::F4e2m1fn => {
+            compute::<IeeeFloat<Float4E2M1FN>>(kind, rounding, lhs, rhs, sat)
+        }
+        // A type of no floating-point class, `bool` today, adds to nothing.
         _ => Err(ExecuteError::UnsupportedType(kind)),
     }
 }
@@ -161,21 +333,37 @@ fn compute<F: Format>(
 }
 
 /// Turns a raw sum into the result the ISA specifies.
-///
-/// A NaN result becomes the canonical NaN. With `sat`, an overflow becomes the
-/// largest finite value of the same sign: [`Status::OVERFLOW`] is raised only
-/// when a finite result left the format's range, so an infinity that came from
-/// an infinity operand survives untouched. The remaining flags are ignored.
 fn finish<F: Format>(sum: StatusAnd<F>, sat: bool) -> u64 {
     let StatusAnd { status, value } = sum;
+    let overflow = status.contains(Status::OVERFLOW);
+
+    let Some(canonical_nan) = F::CANONICAL_NAN else {
+        // Nothing to overflow to, so it saturates whatever `sat` says.
+        return if value.is_finite() {
+            value.write()
+        } else {
+            saturate(value)
+        };
+    };
 
     if value.is_nan() {
-        return F::CANONICAL_NAN;
+        // A finite overflow lands here as a NaN, and is what `sat` saturates.
+        return if sat && overflow {
+            saturate(value)
+        } else {
+            canonical_nan
+        };
     }
 
-    if sat && status.contains(Status::OVERFLOW) && value.is_infinite() {
-        return F::largest().copy_sign(value).write();
+    // A finite sum that left the range saturates; an exact infinity does not.
+    if sat && overflow && value.is_infinite() {
+        return saturate(value);
     }
 
     value.write()
+}
+
+/// The largest finite value of `value`'s sign.
+fn saturate<F: Format>(value: F) -> u64 {
+    F::largest().copy_sign(value).write()
 }
