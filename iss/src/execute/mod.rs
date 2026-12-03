@@ -16,7 +16,7 @@ mod test;
 const TYPE: &str = "type";
 const ROUNDING: &str = "rounding";
 const SAT: &str = "sat";
-const RD: &str = "rd";
+pub(crate) const RD: &str = "rd";
 const RS1: &str = "rs1";
 const RS2: &str = "rs2";
 const IMM: &str = "imm";

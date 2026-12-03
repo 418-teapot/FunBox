@@ -1,0 +1,12 @@
+# RUN: %fun-as %s -o %t.bin
+# RUN: od -An -v -tx1 %t.bin | %FileCheck --match-full-lines %s
+# RUN: %fun-disasm %t.bin -o %t.s
+# RUN: %fun-as %t.s -o %t.again.bin
+# RUN: cmp %t.bin %t.again.bin
+
+# CHECK-NOT: {{.}}
+# CHECK: 00 00 00 0c 42 00 80 00 10 00 00 00 05 c1 20 01
+# CHECK-NOT: {{.}}
+
+add.gpr.u64 r1, r2, r3
+addi.gpr.f32.rne.sat r4, r5, 0x00000010
