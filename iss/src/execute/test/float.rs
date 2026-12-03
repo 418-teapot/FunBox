@@ -2,11 +2,21 @@
 
 use std::cmp::Ordering;
 
+use isa::test_utils::{add, addi};
+use isa::{Instruction, RoundingMode, Type};
+
+use super::TestResult;
 use crate::execute::ExecuteError;
 use crate::execute::execute;
 use crate::execute::float::add as float_add;
-use crate::isa::{Instruction, RoundingMode, Type};
 use crate::regs::Regs;
+
+/// The instruction a form builds, or the error it reports.
+type Built = Result<Instruction, Box<dyn std::error::Error>>;
+
+/// A builder of one form of the rejected instruction, from its type and
+/// rounding.
+type Form = fn(Type, RoundingMode) -> Built;
 
 const FLOATS: [Type; 12] = [
     Type::F32,
@@ -23,36 +33,20 @@ const FLOATS: [Type; 12] = [
     Type::F4e2m1fn,
 ];
 
-fn rejected_register_add(kind: Type, rounding: RoundingMode) -> Instruction {
-    Instruction::Add {
-        kind,
-        rounding,
-        sat: false,
-        rd: 3,
-        rs1: 1,
-        rs2: 2,
-    }
+fn rejected_register_add(kind: Type, rounding: RoundingMode) -> Built {
+    add(kind, rounding, false, 3, 1, 2)
 }
 
 /// Rejected `addi` with `rd == rs1`, so a premature write would show.
-fn rejected_immediate_add(kind: Type, rounding: RoundingMode) -> Instruction {
-    Instruction::Addi {
-        kind,
-        rounding,
-        sat: false,
-        rd: 1,
-        rs1: 1,
-        imm: 1,
-    }
+fn rejected_immediate_add(kind: Type, rounding: RoundingMode) -> Built {
+    addi(kind, rounding, false, 1, 1, 1)
 }
 
 #[test]
-fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() {
-    let forms = [
-        (
-            "add",
-            rejected_register_add as fn(Type, RoundingMode) -> Instruction,
-        ),
+fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() -> TestResult
+{
+    let forms: [(&str, Form); 2] = [
+        ("add", rejected_register_add),
         ("addi", rejected_immediate_add),
     ];
 
@@ -66,7 +60,8 @@ fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() {
             reference.write(1, 5);
             reference.write(2, 7);
 
-            let result = execute(build(kind, RoundingMode::None), &mut regs);
+            let instruction = build(kind, RoundingMode::None)?;
+            let result = execute(&instruction, &mut regs);
 
             assert_eq!(
                 result,
@@ -79,6 +74,8 @@ fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() {
             );
         }
     }
+
+    Ok(())
 }
 
 fn rounded_add(
@@ -87,23 +84,14 @@ fn rounded_add(
     sat: bool,
     lhs: u64,
     rhs: u64,
-) -> u64 {
+) -> Result<u64, Box<dyn std::error::Error>> {
     let mut regs = Regs::RESET;
 
     regs.write(1, lhs);
     regs.write(2, rhs);
 
-    let result = execute(
-        Instruction::Add {
-            kind,
-            rounding,
-            sat,
-            rd: 3,
-            rs1: 1,
-            rs2: 2,
-        },
-        &mut regs,
-    );
+    let instruction = add(kind, rounding, sat, 3, 1, 2)?;
+    let result = execute(&instruction, &mut regs);
 
     assert_eq!(
         result,
@@ -111,7 +99,7 @@ fn rounded_add(
         "{kind:?} {lhs:#x} + {rhs:#x} ({rounding:?}, sat {sat}) failed"
     );
 
-    regs.read(3)
+    Ok(regs.read(3))
 }
 
 fn rounded_addi(
@@ -120,22 +108,13 @@ fn rounded_addi(
     sat: bool,
     lhs: u64,
     imm: u32,
-) -> u64 {
+) -> Result<u64, Box<dyn std::error::Error>> {
     let mut regs = Regs::RESET;
 
     regs.write(1, lhs);
 
-    let result = execute(
-        Instruction::Addi {
-            kind,
-            rounding,
-            sat,
-            rd: 3,
-            rs1: 1,
-            imm,
-        },
-        &mut regs,
-    );
+    let instruction = addi(kind, rounding, sat, 3, 1, imm)?;
+    let result = execute(&instruction, &mut regs);
 
     assert_eq!(
         result,
@@ -143,11 +122,11 @@ fn rounded_addi(
         "{kind:?} {lhs:#x} + {imm:#x} ({rounding:?}, sat {sat}) failed"
     );
 
-    regs.read(3)
+    Ok(regs.read(3))
 }
 
 #[test]
-fn every_float_adds_one_and_one_to_two_through_execute() {
+fn every_float_adds_one_and_one_to_two_through_execute() -> TestResult {
     // The `addi` immediate carries junk above the format width.
     let cases = [
         (Type::F32, 0x3f80_0000_u64, 0x4000_0000_u64, 0x3f80_0000_u32),
@@ -166,20 +145,22 @@ fn every_float_adds_one_and_one_to_two_through_execute() {
 
     for (kind, one, two, imm) in cases {
         assert_eq!(
-            rounded_add(kind, RoundingMode::Rne, false, one, one),
+            rounded_add(kind, RoundingMode::Rne, false, one, one)?,
             two,
             "{kind:?} add 1.0 + 1.0 gave the wrong result"
         );
         assert_eq!(
-            rounded_addi(kind, RoundingMode::Rne, false, one, imm),
+            rounded_addi(kind, RoundingMode::Rne, false, one, imm)?,
             two,
             "{kind:?} addi 1.0 + 1.0 gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn rounding_and_saturation_reach_the_float_kernels() {
+fn rounding_and_saturation_reach_the_float_kernels() -> TestResult {
     // 1.0 + 2^-24 ties between 1.0 and 1.0 + 2^-23.
     let (one, tie) = (0x3f80_0000_u64, 0x3380_0000_u64);
     let cases = [
@@ -189,7 +170,7 @@ fn rounding_and_saturation_reach_the_float_kernels() {
 
     for (rounding, expected) in cases {
         assert_eq!(
-            rounded_add(Type::F32, rounding, false, one, tie),
+            rounded_add(Type::F32, rounding, false, one, tie)?,
             expected,
             "f32 1.0 + 2^-24 with {rounding:?}"
         );
@@ -199,11 +180,13 @@ fn rounding_and_saturation_reach_the_float_kernels() {
     // under `sat`.
     for (sat, expected) in [(false, 0x7f_u64), (true, 0x7e)] {
         assert_eq!(
-            rounded_add(Type::F8e4m3fn, RoundingMode::Rne, sat, 0x7e, 0x7e),
+            rounded_add(Type::F8e4m3fn, RoundingMode::Rne, sat, 0x7e, 0x7e)?,
             expected,
             "f8e4m3fn 448 + 448 (sat {sat})"
         );
     }
+
+    Ok(())
 }
 
 /// Rounding modes in the order the tables list their expected bits.
@@ -667,7 +650,7 @@ fn every_sum_of_the_narrow_formats_matches_an_exact_reference() {
 }
 
 #[test]
-fn addi_of_the_narrow_formats_matches_the_exact_reference() {
+fn addi_of_the_narrow_formats_matches_the_exact_reference() -> TestResult {
     for format in FINITE_ONLY {
         let junk = 0xdead_be00_u32;
 
@@ -686,7 +669,7 @@ fn addi_of_the_narrow_formats_matches_the_exact_reference() {
                         false,
                         u64::from(lhs),
                         junk | rhs
-                    ),
+                    )?,
                     expected,
                     "{:?} {lhs:#x} + {rhs:#x} through addi",
                     format.kind,
@@ -694,6 +677,8 @@ fn addi_of_the_narrow_formats_matches_the_exact_reference() {
             }
         }
     }
+
+    Ok(())
 }
 
 /// An exact integer model of an FNUZ format, independent of the crate.
@@ -871,7 +856,7 @@ fn every_sum_of_the_fnuz_formats_matches_an_exact_reference() {
 }
 
 #[test]
-fn addi_of_the_fnuz_formats_matches_the_exact_reference() {
+fn addi_of_the_fnuz_formats_matches_the_exact_reference() -> TestResult {
     for format in FNUZ {
         let junk = 0xdead_be00_u32;
 
@@ -886,7 +871,7 @@ fn addi_of_the_fnuz_formats_matches_the_exact_reference() {
                         false,
                         lhs,
                         junk | u32::try_from(rhs).unwrap_or(0)
-                    ),
+                    )?,
                     format.add(RoundingMode::Rne, lhs, rhs, false),
                     "{:?} {lhs:#x} + {rhs:#x} through addi",
                     format.kind,
@@ -894,6 +879,8 @@ fn addi_of_the_fnuz_formats_matches_the_exact_reference() {
             }
         }
     }
+
+    Ok(())
 }
 
 /// An exact integer model of E8M0, independent of the crate.
@@ -963,7 +950,7 @@ fn every_sum_of_e8m0_matches_an_exact_reference() {
 }
 
 #[test]
-fn addi_of_e8m0_matches_the_exact_reference() {
+fn addi_of_e8m0_matches_the_exact_reference() -> TestResult {
     let junk = 0xdead_be00_u32;
 
     for lhs in 0..(1_u32 << 8) {
@@ -977,10 +964,12 @@ fn addi_of_e8m0_matches_the_exact_reference() {
                     false,
                     lhs,
                     junk | u32::try_from(rhs).unwrap_or(0)
-                ),
+                )?,
                 E8m0::add(RoundingMode::Rne, lhs, rhs, false),
                 "f8e8m0fnu {lhs:#x} + {rhs:#x} through addi",
             );
         }
     }
+
+    Ok(())
 }

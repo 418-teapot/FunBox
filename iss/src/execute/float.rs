@@ -9,7 +9,7 @@ use rustc_apfloat::ieee::{
 use rustc_apfloat::{ExpInt, Float, Round, Status, StatusAnd};
 
 use super::ExecuteError;
-use crate::isa::{RoundingMode, Type};
+use isa::{RoundingMode, Type};
 
 /// TF32: an 8-bit exponent with a 10-bit significand, packed by the crate to
 /// 19 bits.

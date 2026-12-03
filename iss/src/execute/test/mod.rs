@@ -3,40 +3,17 @@
 mod float;
 mod integer;
 
+use isa::test_utils::{add, addi};
+use isa::{RoundingMode, Type};
+
 use crate::execute::{ExecuteError, execute};
-use crate::isa::{Instruction, RoundingMode, Type};
 use crate::regs::Regs;
 
-fn add(
-    kind: Type,
-    sat: bool,
-    rd: usize,
-    rs1: usize,
-    rs2: usize,
-) -> Instruction {
-    Instruction::Add {
-        kind,
-        rounding: RoundingMode::None,
-        sat,
-        rd,
-        rs1,
-        rs2,
-    }
-}
-
-fn addi(kind: Type, sat: bool, rd: usize, rs1: usize, imm: u32) -> Instruction {
-    Instruction::Addi {
-        kind,
-        rounding: RoundingMode::None,
-        sat,
-        rd,
-        rs1,
-        imm,
-    }
-}
+/// Shorthand for a test that only reports an error.
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
-fn bool_never_adds() {
+fn bool_never_adds() -> TestResult {
     // Neither form may fall through to the integer addition of this width.
     let roundings = [
         RoundingMode::None,
@@ -56,28 +33,15 @@ fn bool_never_adds() {
         reference.write(1, 1);
         reference.write(2, 1);
 
-        let register_form = Instruction::Add {
-            kind: Type::Bool,
-            rounding,
-            sat: false,
-            rd: 3,
-            rs1: 1,
-            rs2: 2,
-        };
-        let immediate_form = Instruction::Addi {
-            kind: Type::Bool,
-            rounding,
-            sat: true,
-            rd: 3,
-            rs1: 1,
-            imm: 0xffff_ffff,
-        };
+        let register_form = add(Type::Bool, rounding, false, 3, 1, 2)?;
+        let immediate_form =
+            addi(Type::Bool, rounding, true, 3, 1, 0xffff_ffff)?;
 
         for (form, instruction) in
             [("add", register_form), ("addi", immediate_form)]
         {
             assert_eq!(
-                execute(instruction, &mut regs),
+                execute(&instruction, &mut regs),
                 Err(ExecuteError::UnsupportedType(Type::Bool)),
                 "{form} with {rounding:?} was accepted"
             );
@@ -87,4 +51,6 @@ fn bool_never_adds() {
             );
         }
     }
+
+    Ok(())
 }

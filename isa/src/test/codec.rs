@@ -1,0 +1,361 @@
+//! Tests for encoding and decoding between instructions and words.
+
+use super::{TestResult, spec};
+use crate::format::{FieldKind, FieldSpec, FormatSpec, width_mask};
+use crate::test_utils::{add, addi};
+use crate::{
+    Error, INSTRUCTIONS, Instruction, InstructionSpec, Operation,
+    REGISTER_COUNT, RoundingMode, Type, Value, decode,
+};
+
+/// Returns `word` with the bits of `field` replaced by `value`.
+fn set_field(word: u64, field: &FieldSpec, value: u64) -> u64 {
+    (word & !field.mask()) | value << field.lsb
+}
+
+/// Asserts that both instructions read the same operand values.
+#[track_caller]
+fn assert_same_operands(left: &Instruction, right: &Instruction) {
+    for field in left.spec().format.fields {
+        assert_eq!(
+            right.value(field.name),
+            left.value(field.name),
+            "{} reads {} differently",
+            left.spec().name,
+            field.name
+        );
+    }
+}
+
+/// Asserts that `instruction` survives the word form unchanged.
+fn assert_round_trip(
+    instruction: &Instruction,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let decoded = decode(instruction.word())?;
+
+    assert_eq!(
+        decoded.spec().name,
+        instruction.spec().name,
+        "{instruction:?} decoded as {}",
+        decoded.spec().name
+    );
+    assert_eq!(
+        decoded.word(),
+        instruction.word(),
+        "{instruction:?} lost bits"
+    );
+    assert_same_operands(&decoded, instruction);
+
+    Ok(())
+}
+
+/// The unmapped code of a `Type` or `Rounding` field.
+fn unmapped_code(field: &FieldSpec) -> Option<u64> {
+    let mut codes = 0..=width_mask(field.width());
+
+    match field.kind {
+        FieldKind::Type => codes.find(|code| Type::from_code(*code).is_none()),
+        FieldKind::Rounding => {
+            codes.find(|code| RoundingMode::from_code(*code).is_none())
+        }
+        FieldKind::Opcode
+        | FieldKind::Bool
+        | FieldKind::Reserved
+        | FieldKind::Register
+        | FieldKind::Immediate => None,
+    }
+}
+
+#[test]
+fn words_match_the_documented_layout() -> TestResult {
+    let register_form = add(Type::U64, RoundingMode::None, false, 1, 2, 3)?;
+    let immediate_form =
+        addi(Type::U64, RoundingMode::None, false, 1, 2, 0xdead_beef)?;
+
+    // opcode 0x01 at bit 55, rd at 38, rs1 at 32, rs2 at 26.
+    assert_eq!(register_form.word(), 0x0080_0042_0c00_0000);
+    // opcode 0x02 at bit 55, rd at 38, rs1 at 32, imm at 0.
+    assert_eq!(immediate_form.word(), 0x0100_0042_dead_beef);
+
+    for instruction in [register_form, immediate_form] {
+        assert_round_trip(&instruction)?;
+    }
+
+    // The type field carries the code of the type: `f8e5m2` 13, the last
+    // float 19, and `bool` 31, which only a five-bit field holds.
+    let cases = [
+        (Type::F8e5m2, 0x00b4_8042_0c00_0000_u64),
+        (Type::F4e2m1fn, 0x00cc_8042_0c00_0000),
+        (Type::Bool, 0x00fc_8042_0c00_0000),
+    ];
+
+    for (kind, expected) in cases {
+        let instruction = add(kind, RoundingMode::Rne, false, 1, 2, 3)?;
+
+        assert_eq!(instruction.word(), expected, "the word of a {kind:?} add");
+        assert_eq!(instruction.type_of("type"), Some(kind));
+        assert_round_trip(&instruction)?;
+    }
+
+    // A word of only the fixed bits decodes, with zero for every operand.
+    for spec in INSTRUCTIONS.iter().copied() {
+        let decoded = decode(spec.pattern())?;
+
+        assert_eq!(decoded.spec().name, spec.name);
+        assert_eq!(decoded.word(), spec.pattern());
+    }
+
+    Ok(())
+}
+
+#[test]
+fn every_type_rounding_and_saturation_round_trips() -> TestResult {
+    let last = REGISTER_COUNT - 1;
+
+    for kind in Type::ALL.iter().copied() {
+        for rounding in RoundingMode::ALL.iter().copied() {
+            for sat in [false, true] {
+                let samples = [
+                    add(kind, rounding, sat, last, 17, 42)?,
+                    addi(kind, rounding, sat, last, 17, 0xdead_beef)?,
+                ];
+
+                for instruction in samples {
+                    assert_round_trip(&instruction)?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn immediates_keep_their_raw_bits() -> TestResult {
+    for imm in [0, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, 0xffff_ffff] {
+        let instruction =
+            addi(Type::U64, RoundingMode::None, false, 5, 6, imm)?;
+
+        assert_eq!(instruction.immediate_of("imm"), Some(imm));
+        assert_round_trip(&instruction)?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn unmapped_field_values_do_not_decode() -> TestResult {
+    let samples = [
+        add(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
+        addi(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
+    ];
+
+    for instruction in samples {
+        for field in instruction.spec().format.fields {
+            let Some(code) = unmapped_code(field) else {
+                continue;
+            };
+            let word = set_field(instruction.word(), field, code);
+
+            assert_eq!(
+                decode(word).err(),
+                Some(Error::InvalidEncoding),
+                "{} {} {code:#x} decoded",
+                instruction.spec().name,
+                field.name
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_word_without_the_fixed_bits_does_not_decode() -> TestResult {
+    let add = spec("add")?;
+    let addi = spec("addi")?;
+
+    assert_eq!(
+        Instruction::new(add, 0).err(),
+        Some(Error::InvalidEncoding),
+        "the word without an opcode decoded"
+    );
+    assert_eq!(
+        Instruction::new(add, addi.pattern()).err(),
+        Some(Error::InvalidEncoding),
+        "the opcode of addi decoded as add"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn reserved_bits_carry_no_identity() -> TestResult {
+    let samples = [
+        add(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
+        add(Type::F32, RoundingMode::Rne, true, 5, 6, 7)?,
+        addi(Type::I8, RoundingMode::None, false, 1, 2, 3)?,
+        addi(Type::U64, RoundingMode::Rtz, true, 5, 6, 0xdead_beef)?,
+    ];
+
+    for instruction in samples {
+        for field in instruction.spec().format.fields {
+            if !matches!(field.kind, FieldKind::Reserved) {
+                continue;
+            }
+
+            assert_eq!(
+                instruction.word() & field.mask(),
+                0,
+                "{} {} did not encode as zero",
+                instruction.spec().name,
+                field.name
+            );
+
+            let ones =
+                set_field(instruction.word(), field, width_mask(field.width()));
+            let decoded = decode(ones)?;
+
+            assert_eq!(
+                decoded.spec().name,
+                instruction.spec().name,
+                "{} {} = all ones decoded as another instruction",
+                instruction.spec().name,
+                field.name
+            );
+            assert_same_operands(&decoded, &instruction);
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn the_builder_checks_the_fields_it_is_given() -> TestResult {
+    let add = spec("add")?;
+
+    assert_eq!(
+        add.builder().set("imm", Value::Immediate(1)).err(),
+        Some(Error::UnknownField("imm".to_owned()))
+    );
+    assert_eq!(
+        add.builder().set("opcode", Value::Immediate(1)).err(),
+        Some(Error::WrongKind("opcode".to_owned()))
+    );
+    assert_eq!(
+        add.builder().set("reserved1", Value::Immediate(1)).err(),
+        Some(Error::WrongKind("reserved1".to_owned()))
+    );
+    // A flag has the wrong kind for a register field.
+    assert_eq!(
+        add.builder().set("rd", Value::Flag(true)).err(),
+        Some(Error::WrongKind("rd".to_owned()))
+    );
+    // Index 64 is outside the file of 64 registers, in every register field.
+    for name in ["rd", "rs1", "rs2"] {
+        assert_eq!(
+            add.builder()
+                .set(name, Value::Register(REGISTER_COUNT))
+                .err(),
+            Some(Error::RegisterOutOfRange(name.to_owned())),
+            "{name} = r{REGISTER_COUNT} was accepted"
+        );
+    }
+
+    let missing = add
+        .builder()
+        .set("type", Value::Type(Type::U64))?
+        .set("rounding", Value::Rounding(RoundingMode::None))?
+        .set("sat", Value::Flag(false))?
+        .set("rd", Value::Register(1))?
+        .set("rs1", Value::Register(2))?
+        .build();
+
+    assert_eq!(
+        missing.err(),
+        Some(Error::UnsetField("rs2".to_owned())),
+        "a word with an unset operand was built"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn the_builder_refuses_to_set_a_field_twice() -> TestResult {
+    let add = spec("add")?;
+
+    // Orring a second value onto the first would corrupt both, so the builder
+    // refuses it.
+    for (first, second) in [(1, 2), (2, 1), (1, 1)] {
+        assert_eq!(
+            add.builder()
+                .set("rd", Value::Register(first))?
+                .set("rd", Value::Register(second))
+                .err(),
+            Some(Error::DuplicateField("rd".to_owned())),
+            "rd = r{first} then rd = r{second} was accepted"
+        );
+    }
+
+    // The fields of the mnemonic are refused the same way.
+    assert_eq!(
+        add.builder()
+            .set("type", Value::Type(Type::U64))?
+            .set("type", Value::Type(Type::F32))
+            .err(),
+        Some(Error::DuplicateField("type".to_owned()))
+    );
+
+    Ok(())
+}
+
+/// A test format with a four-bit immediate, which exercises the width check of
+/// the builder.
+static NARROW: FormatSpec = FormatSpec {
+    assembly: "{name} {imm}",
+    fields: &[
+        FieldSpec {
+            name: "opcode",
+            msb: 63,
+            lsb: 56,
+            kind: FieldKind::Opcode,
+        },
+        FieldSpec {
+            name: "imm",
+            msb: 3,
+            lsb: 0,
+            kind: FieldKind::Immediate,
+        },
+    ],
+};
+
+/// The instruction the width test builds in [`NARROW`].
+static NARROW_OP: InstructionSpec = InstructionSpec {
+    name: "narrow",
+    operation: Operation::Add,
+    format: &NARROW,
+    opcode: 0x7e,
+};
+
+#[test]
+fn the_builder_refuses_values_too_wide_for_their_field() -> TestResult {
+    assert_eq!(
+        NARROW_OP.builder().set("imm", Value::Immediate(0x10)).err(),
+        Some(Error::TooWide("imm".to_owned())),
+        "a value of 5 bits was stored in a field of 4"
+    );
+
+    let instruction = NARROW_OP
+        .builder()
+        .set("imm", Value::Immediate(0x0f))?
+        .build()?;
+
+    assert_eq!(instruction.word(), 0x7e00_0000_0000_000f);
+    assert_eq!(instruction.immediate_of("imm"), Some(0x0f));
+    assert_eq!(
+        decode(instruction.word()).err(),
+        Some(Error::InvalidEncoding)
+    );
+
+    Ok(())
+}

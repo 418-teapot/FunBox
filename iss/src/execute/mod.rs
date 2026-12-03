@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use crate::isa::{Instruction, RoundingMode, Type};
+use isa::{Instruction, Operation, RoundingMode, Type};
+
 use crate::regs::Regs;
 
 mod float;
@@ -11,6 +12,15 @@ mod integer;
 #[cfg(test)]
 mod test;
 
+/// Field names the operations of the ISA read.
+const TYPE: &str = "type";
+const ROUNDING: &str = "rounding";
+const SAT: &str = "sat";
+const RD: &str = "rd";
+const RS1: &str = "rs1";
+const RS2: &str = "rs2";
+const IMM: &str = "imm";
+
 /// Error returned when an instruction cannot be executed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecuteError {
@@ -18,6 +28,8 @@ pub enum ExecuteError {
     UnsupportedType(Type),
     /// A floating-point instruction carries no rounding mode.
     InvalidRounding(Type),
+    /// The format of the instruction lacks a field its operation reads.
+    MissingField(&'static str),
 }
 
 impl fmt::Display for ExecuteError {
@@ -28,6 +40,9 @@ impl fmt::Display for ExecuteError {
             }
             Self::InvalidRounding(kind) => {
                 write!(formatter, "invalid rounding mode for {kind:?}")
+            }
+            Self::MissingField(name) => {
+                write!(formatter, "the instruction has no {name} field")
             }
         }
     }
@@ -52,39 +67,40 @@ impl std::error::Error for ExecuteError {}
 /// without a rounding mode, and [`ExecuteError::UnsupportedType`] for a type
 /// that adds to nothing; `regs` is left unchanged.
 pub fn execute(
-    instruction: Instruction,
+    instruction: &Instruction,
     regs: &mut Regs,
 ) -> Result<(), ExecuteError> {
-    let (kind, rounding, sat, rd, lhs, rhs) = match instruction {
-        Instruction::Add {
-            kind,
-            rounding,
-            sat,
-            rd,
-            rs1,
-            rs2,
-        } => (
-            kind,
-            rounding,
-            sat,
-            rd,
-            Operand::Register(regs.read(rs1)),
-            Operand::Register(regs.read(rs2)),
+    let kind = instruction
+        .type_of(TYPE)
+        .ok_or(ExecuteError::MissingField(TYPE))?;
+    let rounding = instruction
+        .rounding_of(ROUNDING)
+        .ok_or(ExecuteError::MissingField(ROUNDING))?;
+    let sat = instruction
+        .flag_of(SAT)
+        .ok_or(ExecuteError::MissingField(SAT))?;
+    let rd = instruction
+        .register_of(RD)
+        .ok_or(ExecuteError::MissingField(RD))?;
+    let lhs = Operand::Register(
+        regs.read(
+            instruction
+                .register_of(RS1)
+                .ok_or(ExecuteError::MissingField(RS1))?,
         ),
-        Instruction::Addi {
-            kind,
-            rounding,
-            sat,
-            rd,
-            rs1,
-            imm,
-        } => (
-            kind,
-            rounding,
-            sat,
-            rd,
-            Operand::Register(regs.read(rs1)),
-            Operand::Immediate(imm),
+    );
+    let rhs = match instruction.spec().operation {
+        Operation::Add => Operand::Register(
+            regs.read(
+                instruction
+                    .register_of(RS2)
+                    .ok_or(ExecuteError::MissingField(RS2))?,
+            ),
+        ),
+        Operation::Addi => Operand::Immediate(
+            instruction
+                .immediate_of(IMM)
+                .ok_or(ExecuteError::MissingField(IMM))?,
         ),
     };
     let value = add(kind, rounding, lhs, rhs, sat)?;

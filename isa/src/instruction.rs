@@ -1,0 +1,299 @@
+//! Instructions, the words that encode them, and their construction.
+
+use std::fmt;
+
+use crate::error::Error;
+use crate::format::{FieldKind, FieldSpec, fits};
+use crate::rounding::RoundingMode;
+use crate::spec::InstructionSpec;
+use crate::r#type::Type;
+use crate::{INSTRUCTIONS, REGISTER_COUNT};
+
+/// The value of one field of a word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Value {
+    /// A type of the ISA.
+    Type(Type),
+    /// A rounding mode of the ISA.
+    Rounding(RoundingMode),
+    /// A one-bit flag.
+    Flag(bool),
+    /// The number of a register.
+    Register(usize),
+    /// An immediate value.
+    Immediate(u32),
+}
+
+/// One instruction: the static definition of it and the word that encodes it.
+///
+/// Both fields are private, so every instruction comes from
+/// [`Instruction::new`] or [`decode`], which check the encoding.
+#[derive(Clone, Copy)]
+pub struct Instruction {
+    spec: &'static InstructionSpec,
+    word: u64,
+}
+
+impl Instruction {
+    /// Pairs `spec` with `word`, if `word` encodes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidEncoding`] when `word` does not carry the fixed
+    /// bits of `spec`, or when a field of it holds a code that the ISA does
+    /// not define: an unmapped type or rounding code, or a register index
+    /// outside the register file.
+    pub fn new(
+        spec: &'static InstructionSpec,
+        word: u64,
+    ) -> Result<Self, Error> {
+        if word & spec.mask() != spec.pattern() {
+            return Err(Error::InvalidEncoding);
+        }
+
+        let instruction = Self { spec, word };
+        instruction.check_fields()?;
+
+        Ok(instruction)
+    }
+
+    /// The static definition of the instruction.
+    #[must_use]
+    pub const fn spec(&self) -> &'static InstructionSpec {
+        self.spec
+    }
+
+    /// The 64-bit word that encodes the instruction, its reserved bits as they
+    /// stand.
+    #[must_use]
+    pub const fn word(&self) -> u64 {
+        self.word
+    }
+
+    /// The value of the field called `name`, decoded as the kind of the field
+    /// states it.
+    #[must_use]
+    pub fn value(&self, name: &str) -> Option<Value> {
+        let field = self.spec.field(name)?;
+        let code = field.read(self.word);
+
+        Some(match field.kind {
+            FieldKind::Type => Value::Type(Type::from_code(code)?),
+            FieldKind::Rounding => {
+                Value::Rounding(RoundingMode::from_code(code)?)
+            }
+            FieldKind::Bool => Value::Flag(code != 0),
+            FieldKind::Register => Value::Register(usize::try_from(code).ok()?),
+            FieldKind::Immediate => Value::Immediate(u32::try_from(code).ok()?),
+            FieldKind::Opcode | FieldKind::Reserved => return None,
+        })
+    }
+
+    /// The type the field called `name` stores.
+    #[must_use]
+    pub fn type_of(&self, name: &str) -> Option<Type> {
+        match self.value(name)? {
+            Value::Type(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// The rounding mode the field called `name` stores.
+    #[must_use]
+    pub fn rounding_of(&self, name: &str) -> Option<RoundingMode> {
+        match self.value(name)? {
+            Value::Rounding(mode) => Some(mode),
+            _ => None,
+        }
+    }
+
+    /// The flag the field called `name` stores.
+    #[must_use]
+    pub fn flag_of(&self, name: &str) -> Option<bool> {
+        match self.value(name)? {
+            Value::Flag(flag) => Some(flag),
+            _ => None,
+        }
+    }
+
+    /// The register index the field called `name` stores.
+    #[must_use]
+    pub fn register_of(&self, name: &str) -> Option<usize> {
+        match self.value(name)? {
+            Value::Register(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// The immediate the field called `name` stores.
+    #[must_use]
+    pub fn immediate_of(&self, name: &str) -> Option<u32> {
+        match self.value(name)? {
+            Value::Immediate(imm) => Some(imm),
+            _ => None,
+        }
+    }
+
+    fn check_fields(&self) -> Result<(), Error> {
+        for field in self.spec.format.fields {
+            match field.kind {
+                FieldKind::Type => {
+                    Type::from_code(field.read(self.word))
+                        .ok_or(Error::InvalidEncoding)?;
+                }
+                FieldKind::Rounding => {
+                    RoundingMode::from_code(field.read(self.word))
+                        .ok_or(Error::InvalidEncoding)?;
+                }
+                FieldKind::Register => {
+                    let Ok(index) = usize::try_from(field.read(self.word))
+                    else {
+                        return Err(Error::InvalidEncoding);
+                    };
+
+                    if index >= REGISTER_COUNT {
+                        return Err(Error::InvalidEncoding);
+                    }
+                }
+                FieldKind::Opcode
+                | FieldKind::Bool
+                | FieldKind::Reserved
+                | FieldKind::Immediate => {}
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl PartialEq for Instruction {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.spec, other.spec) && self.word == other.word
+    }
+}
+
+impl Eq for Instruction {}
+
+impl fmt::Debug for Instruction {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Instruction {{ name: {:?}, word: {:#018x} }}",
+            self.spec.name, self.word
+        )
+    }
+}
+
+/// Builds the word of one instruction, field by field.
+///
+/// The word starts at the fixed bits of the instruction, with its reserved bits
+/// zero, and a field that carries an operand is set exactly once.
+#[derive(Clone, Copy, Debug)]
+pub struct WordBuilder {
+    spec: &'static InstructionSpec,
+    word: u64,
+    filled: u64,
+}
+
+impl WordBuilder {
+    pub(crate) const fn new(spec: &'static InstructionSpec) -> Self {
+        Self {
+            spec,
+            word: spec.pattern(),
+            filled: 0,
+        }
+    }
+
+    /// Stores `value` in the field called `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the format has no such field
+    /// ([`Error::UnknownField`]), when the field already holds a value
+    /// ([`Error::DuplicateField`]), when `value` has another kind than the
+    /// field ([`Error::WrongKind`]), when it is too wide for the bits of the
+    /// field ([`Error::TooWide`]), or when it is a register index outside the
+    /// register file ([`Error::RegisterOutOfRange`]).
+    pub fn set(mut self, name: &str, value: Value) -> Result<Self, Error> {
+        let Some(index) = self
+            .spec
+            .format
+            .fields
+            .iter()
+            .position(|field| field.name == name)
+        else {
+            return Err(Error::UnknownField(name.to_owned()));
+        };
+
+        if self.filled & (1 << index) != 0 {
+            return Err(Error::DuplicateField(name.to_owned()));
+        }
+
+        let field = &self.spec.format.fields[index];
+        let code = code_of(field, name, value)?;
+
+        if !fits(code, field.width()) {
+            return Err(Error::TooWide(name.to_owned()));
+        }
+
+        self.word |= code << field.lsb;
+        self.filled |= 1 << index;
+
+        Ok(self)
+    }
+
+    /// Builds the instruction, once every field that carries an operand is
+    /// set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsetField`] for a field that carries an operand and
+    /// stays unset, and the errors of [`Instruction::new`] for a word that
+    /// does not encode the instruction.
+    pub fn build(self) -> Result<Instruction, Error> {
+        for (index, field) in self.spec.format.fields.iter().enumerate() {
+            if field.needs_value() && self.filled & (1 << index) == 0 {
+                return Err(Error::UnsetField(field.name.to_owned()));
+            }
+        }
+
+        Instruction::new(self.spec, self.word)
+    }
+}
+
+fn code_of(field: &FieldSpec, name: &str, value: Value) -> Result<u64, Error> {
+    let code = match (field.kind, value) {
+        (FieldKind::Type, Value::Type(kind)) => kind.code(),
+        (FieldKind::Rounding, Value::Rounding(mode)) => mode.code(),
+        (FieldKind::Bool, Value::Flag(flag)) => u64::from(flag),
+        (FieldKind::Immediate, Value::Immediate(imm)) => u64::from(imm),
+        (FieldKind::Register, Value::Register(index)) => {
+            if index >= REGISTER_COUNT {
+                return Err(Error::RegisterOutOfRange(name.to_owned()));
+            }
+
+            u64::try_from(index)
+                .map_err(|_| Error::RegisterOutOfRange(name.to_owned()))?
+        }
+        _ => return Err(Error::WrongKind(name.to_owned())),
+    };
+
+    Ok(code)
+}
+
+/// Decodes `word` into the instruction of the ISA that it encodes.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidEncoding`] when no instruction of the ISA carries
+/// the fixed bits of `word`, or when a field of it holds a code that the ISA
+/// does not define.
+pub fn decode(word: u64) -> Result<Instruction, Error> {
+    let spec = INSTRUCTIONS
+        .iter()
+        .copied()
+        .find(|spec| word & spec.mask() == spec.pattern())
+        .ok_or(Error::InvalidEncoding)?;
+
+    Instruction::new(spec, word)
+}

@@ -1,10 +1,12 @@
 //! Register file of the simulated core.
 
+use isa::REGISTER_COUNT;
+
 #[cfg(test)]
 mod test;
 
 /// Number of registers in the file.
-pub const COUNT: usize = 64;
+pub const COUNT: usize = REGISTER_COUNT;
 
 const ZERO: usize = 0;
 
@@ -15,13 +17,6 @@ pub struct Regs {
 }
 
 impl Regs {
-    /// Width of a register index in bits, derived from [`COUNT`].
-    pub const INDEX_BITS: u32 = {
-        assert!(COUNT.is_power_of_two());
-
-        COUNT.ilog2()
-    };
-
     /// Architectural reset state: every slot holds zero.
     ///
     /// This is not a configurable default; the core always resets to it.

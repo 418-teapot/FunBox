@@ -1,0 +1,25 @@
+[package]
+name = "isa"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Static definition of the FunBox instruction set"
+publish = false
+
+[[bin]]
+name = "fun-as"
+path = "src/bin/fun-as.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "fun-disasm"
+path = "src/bin/fun-disasm.rs"
+test = false
+bench = false
+
+[features]
+test-utils = []
+
+[lints]
+workspace = true

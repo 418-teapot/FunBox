@@ -4,7 +4,7 @@
 //! part, and the result is extended to 64 bits as the type requires.
 
 use super::{ExecuteError, Operand};
-use crate::isa::Type;
+use isa::Type;
 
 #[derive(Clone, Copy, Debug)]
 struct Integer {

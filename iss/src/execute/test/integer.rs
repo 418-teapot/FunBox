@@ -1,12 +1,13 @@
 //! Public execution tests of the integer types.
 
-use super::{add, addi};
+use super::TestResult;
 use crate::execute::execute;
-use crate::isa::{Instruction, RoundingMode, Type};
 use crate::regs::Regs;
+use isa::test_utils::{add, addi};
+use isa::{RoundingMode, Type};
 
 #[test]
-fn integer_addition_ignores_the_rounding_mode() {
+fn integer_addition_ignores_the_rounding_mode() -> TestResult {
     let roundings = [
         RoundingMode::None,
         RoundingMode::Rne,
@@ -28,25 +29,11 @@ fn integer_addition_ignores_the_rounding_mode() {
             regs.write(1, lhs);
             regs.write(2, rhs);
 
-            let register_form = Instruction::Add {
-                kind,
-                rounding,
-                sat: false,
-                rd: 3,
-                rs1: 1,
-                rs2: 2,
-            };
-            let immediate_form = Instruction::Addi {
-                kind,
-                rounding,
-                sat: false,
-                rd: 3,
-                rs1: 1,
-                imm,
-            };
+            let register_form = add(kind, rounding, false, 3, 1, 2)?;
+            let immediate_form = addi(kind, rounding, false, 3, 1, imm)?;
 
             assert_eq!(
-                execute(register_form, &mut regs),
+                execute(&register_form, &mut regs),
                 Ok(()),
                 "{kind:?} {rounding:?} add failed"
             );
@@ -56,7 +43,7 @@ fn integer_addition_ignores_the_rounding_mode() {
                 "{kind:?} {rounding:?} add gave the wrong result"
             );
             assert_eq!(
-                execute(immediate_form, &mut regs),
+                execute(&immediate_form, &mut regs),
                 Ok(()),
                 "{kind:?} {rounding:?} addi failed"
             );
@@ -67,10 +54,12 @@ fn integer_addition_ignores_the_rounding_mode() {
             );
         }
     }
+
+    Ok(())
 }
 
 #[test]
-fn overlapping_operands_read_the_original_values() {
+fn overlapping_operands_read_the_original_values() -> TestResult {
     for (rd, rs1, rs2, expected) in
         [(1, 1, 2, 16_u64), (2, 1, 2, 16), (1, 1, 1, 14)]
     {
@@ -79,7 +68,9 @@ fn overlapping_operands_read_the_original_values() {
         regs.write(1, 7);
         regs.write(2, 9);
 
-        let result = execute(add(Type::U64, false, rd, rs1, rs2), &mut regs);
+        let instruction =
+            add(Type::U64, RoundingMode::None, false, rd, rs1, rs2)?;
+        let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "add r{rd}, r{rs1}, r{rs2} failed");
         assert_eq!(
@@ -98,7 +89,8 @@ fn overlapping_operands_read_the_original_values() {
 
         regs.write(1, lhs);
 
-        let result = execute(addi(kind, false, rd, rs1, imm), &mut regs);
+        let instruction = addi(kind, RoundingMode::None, false, rd, rs1, imm)?;
+        let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{kind:?} addi r{rd}, r{rs1} failed");
         assert_eq!(
@@ -107,10 +99,12 @@ fn overlapping_operands_read_the_original_values() {
             "{kind:?} addi r{rd}, r{rs1}, {imm:#x} gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn i64_addition_wraps_or_saturates() {
+fn i64_addition_wraps_or_saturates() -> TestResult {
     let cases = [
         (5_i64, 7_i64, false, 12_i64),
         (-5, -7, true, -12),
@@ -130,7 +124,8 @@ fn i64_addition_wraps_or_saturates() {
         regs.write(1, lhs_bits);
         regs.write(2, rhs_bits);
 
-        let result = execute(add(Type::I64, sat, 3, 1, 2), &mut regs);
+        let instruction = add(Type::I64, RoundingMode::None, sat, 3, 1, 2)?;
+        let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{lhs} + {rhs} (sat {sat}) failed");
         assert_eq!(
@@ -139,10 +134,12 @@ fn i64_addition_wraps_or_saturates() {
             "{lhs} + {rhs} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn u64_addition_wraps_or_saturates() {
+fn u64_addition_wraps_or_saturates() -> TestResult {
     let cases = [
         (2_u64, 3_u64, false, 5_u64),
         (u64::MAX, 1, false, 0),
@@ -156,7 +153,8 @@ fn u64_addition_wraps_or_saturates() {
         regs.write(1, lhs);
         regs.write(2, rhs);
 
-        let result = execute(add(Type::U64, sat, 3, 1, 2), &mut regs);
+        let instruction = add(Type::U64, RoundingMode::None, sat, 3, 1, 2)?;
+        let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{lhs:#x} + {rhs:#x} (sat {sat}) failed");
         assert_eq!(
@@ -165,10 +163,12 @@ fn u64_addition_wraps_or_saturates() {
             "{lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn u64_immediate_zero_extends_and_wraps_or_saturates() {
+fn u64_immediate_zero_extends_and_wraps_or_saturates() -> TestResult {
     let cases = [
         (1_u64, 1_u32, false, 2_u64),
         (0, 0xffff_ffff, false, 0xffff_ffff),
@@ -182,7 +182,8 @@ fn u64_immediate_zero_extends_and_wraps_or_saturates() {
 
         regs.write(1, lhs);
 
-        let result = execute(addi(Type::U64, sat, 3, 1, imm), &mut regs);
+        let instruction = addi(Type::U64, RoundingMode::None, sat, 3, 1, imm)?;
+        let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{lhs:#x} + {imm:#x} (sat {sat}) failed");
         assert_eq!(
@@ -191,10 +192,12 @@ fn u64_immediate_zero_extends_and_wraps_or_saturates() {
             "{lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn i64_immediate_sign_extends_and_wraps_or_saturates() {
+fn i64_immediate_sign_extends_and_wraps_or_saturates() -> TestResult {
     let cases = [
         (0_i64, 0xffff_ffff, false, -1_i64),
         (5, 0xffff_ffff, false, 4),
@@ -209,7 +212,8 @@ fn i64_immediate_sign_extends_and_wraps_or_saturates() {
 
         regs.write(1, u64::from_ne_bytes(lhs.to_ne_bytes()));
 
-        let result = execute(addi(Type::I64, sat, 3, 1, imm), &mut regs);
+        let instruction = addi(Type::I64, RoundingMode::None, sat, 3, 1, imm)?;
+        let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{lhs} + {imm:#x} (sat {sat}) failed");
         assert_eq!(
@@ -218,15 +222,23 @@ fn i64_immediate_sign_extends_and_wraps_or_saturates() {
             "{lhs} + {imm:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
-fn add_result(kind: Type, sat: bool, lhs: u64, rhs: u64) -> u64 {
+fn add_result(
+    kind: Type,
+    sat: bool,
+    lhs: u64,
+    rhs: u64,
+) -> Result<u64, Box<dyn std::error::Error>> {
     let mut regs = Regs::RESET;
 
     regs.write(1, lhs);
     regs.write(2, rhs);
 
-    let result = execute(add(kind, sat, 3, 1, 2), &mut regs);
+    let instruction = add(kind, RoundingMode::None, sat, 3, 1, 2)?;
+    let result = execute(&instruction, &mut regs);
 
     assert_eq!(
         result,
@@ -234,15 +246,21 @@ fn add_result(kind: Type, sat: bool, lhs: u64, rhs: u64) -> u64 {
         "{kind:?} {lhs:#x} + {rhs:#x} (sat {sat}) failed"
     );
 
-    regs.read(3)
+    Ok(regs.read(3))
 }
 
-fn addi_result(kind: Type, sat: bool, lhs: u64, imm: u32) -> u64 {
+fn addi_result(
+    kind: Type,
+    sat: bool,
+    lhs: u64,
+    imm: u32,
+) -> Result<u64, Box<dyn std::error::Error>> {
     let mut regs = Regs::RESET;
 
     regs.write(1, lhs);
 
-    let result = execute(addi(kind, sat, 3, 1, imm), &mut regs);
+    let instruction = addi(kind, RoundingMode::None, sat, 3, 1, imm)?;
+    let result = execute(&instruction, &mut regs);
 
     assert_eq!(
         result,
@@ -250,11 +268,11 @@ fn addi_result(kind: Type, sat: bool, lhs: u64, imm: u32) -> u64 {
         "{kind:?} {lhs:#x} + {imm:#x} (sat {sat}) failed"
     );
 
-    regs.read(3)
+    Ok(regs.read(3))
 }
 
 #[test]
-fn i8_addition_reads_the_low_byte_and_sign_extends() {
+fn i8_addition_reads_the_low_byte_and_sign_extends() -> TestResult {
     let cases = [
         (0x7f_u64, 1_u64, true, 0x7f_u64),
         (0x7f, 1, false, 0xffff_ffff_ffff_ff80),
@@ -269,15 +287,17 @@ fn i8_addition_reads_the_low_byte_and_sign_extends() {
 
     for (lhs, rhs, sat, expected) in cases {
         assert_eq!(
-            add_result(Type::I8, sat, lhs, rhs),
+            add_result(Type::I8, sat, lhs, rhs)?,
             expected,
             "i8 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn i8_immediate_reads_the_low_byte_and_sign_extends() {
+fn i8_immediate_reads_the_low_byte_and_sign_extends() -> TestResult {
     let cases = [
         (0x7f_u64, 1_u32, true, 0x7f_u64),
         (0x7f, 1, false, 0xffff_ffff_ffff_ff80),
@@ -294,15 +314,17 @@ fn i8_immediate_reads_the_low_byte_and_sign_extends() {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::I8, sat, lhs, imm),
+            addi_result(Type::I8, sat, lhs, imm)?,
             expected,
             "i8 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn u8_addition_reads_the_low_byte_and_zero_extends() {
+fn u8_addition_reads_the_low_byte_and_zero_extends() -> TestResult {
     let cases = [
         (0xabcd_ef01_2345_67ff_u64, 1_u64, false, 0_u64),
         (0xabcd_ef01_2345_6700, 1, true, 1),
@@ -310,7 +332,7 @@ fn u8_addition_reads_the_low_byte_and_zero_extends() {
 
     for (lhs, rhs, sat, expected) in cases {
         assert_eq!(
-            add_result(Type::U8, sat, lhs, rhs),
+            add_result(Type::U8, sat, lhs, rhs)?,
             expected,
             "u8 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
         );
@@ -323,15 +345,17 @@ fn u8_addition_reads_the_low_byte_and_zero_extends() {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::U8, sat, lhs, imm),
+            addi_result(Type::U8, sat, lhs, imm)?,
             expected,
             "u8 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn i16_addition_reads_the_low_halfword_and_sign_extends() {
+fn i16_addition_reads_the_low_halfword_and_sign_extends() -> TestResult {
     let cases = [
         (0x7fff_u64, 1_u64, false, 0xffff_ffff_ffff_8000_u64),
         (0x7fff, 1, true, 0x7fff),
@@ -346,7 +370,7 @@ fn i16_addition_reads_the_low_halfword_and_sign_extends() {
 
     for (lhs, rhs, sat, expected) in cases {
         assert_eq!(
-            add_result(Type::I16, sat, lhs, rhs),
+            add_result(Type::I16, sat, lhs, rhs)?,
             expected,
             "i16 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
         );
@@ -361,15 +385,17 @@ fn i16_addition_reads_the_low_halfword_and_sign_extends() {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::I16, sat, lhs, imm),
+            addi_result(Type::I16, sat, lhs, imm)?,
             expected,
             "i16 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn u16_addition_reads_the_low_halfword_and_zero_extends() {
+fn u16_addition_reads_the_low_halfword_and_zero_extends() -> TestResult {
     let cases = [
         (0xffff_u64, 0xffff_u64, false, 0xfffe_u64),
         (0x1234_5678_9abc_0000, 1, true, 1),
@@ -378,7 +404,7 @@ fn u16_addition_reads_the_low_halfword_and_zero_extends() {
 
     for (lhs, rhs, sat, expected) in cases {
         assert_eq!(
-            add_result(Type::U16, sat, lhs, rhs),
+            add_result(Type::U16, sat, lhs, rhs)?,
             expected,
             "u16 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
         );
@@ -391,15 +417,17 @@ fn u16_addition_reads_the_low_halfword_and_zero_extends() {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::U16, sat, lhs, imm),
+            addi_result(Type::U16, sat, lhs, imm)?,
             expected,
             "u16 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn i32_addition_reads_the_low_word_and_sign_extends() {
+fn i32_addition_reads_the_low_word_and_sign_extends() -> TestResult {
     let cases = [
         (0x7fff_ffff_u64, 1_u64, false, 0xffff_ffff_8000_0000_u64),
         (0x7fff_ffff, 1, true, 0x7fff_ffff),
@@ -409,7 +437,7 @@ fn i32_addition_reads_the_low_word_and_sign_extends() {
 
     for (lhs, rhs, sat, expected) in cases {
         assert_eq!(
-            add_result(Type::I32, sat, lhs, rhs),
+            add_result(Type::I32, sat, lhs, rhs)?,
             expected,
             "i32 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
         );
@@ -428,15 +456,17 @@ fn i32_addition_reads_the_low_word_and_sign_extends() {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::I32, sat, lhs, imm),
+            addi_result(Type::I32, sat, lhs, imm)?,
             expected,
             "i32 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }
 
 #[test]
-fn u32_addition_reads_the_low_word_and_zero_extends() {
+fn u32_addition_reads_the_low_word_and_zero_extends() -> TestResult {
     let cases = [
         (0xffff_ffff_u64, 1_u64, false, 0_u64),
         (0x1234_5678_0000_0000, 1, true, 1),
@@ -445,7 +475,7 @@ fn u32_addition_reads_the_low_word_and_zero_extends() {
 
     for (lhs, rhs, sat, expected) in cases {
         assert_eq!(
-            add_result(Type::U32, sat, lhs, rhs),
+            add_result(Type::U32, sat, lhs, rhs)?,
             expected,
             "u32 {lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
         );
@@ -458,9 +488,11 @@ fn u32_addition_reads_the_low_word_and_zero_extends() {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::U32, sat, lhs, imm),
+            addi_result(Type::U32, sat, lhs, imm)?,
             expected,
             "u32 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
     }
+
+    Ok(())
 }

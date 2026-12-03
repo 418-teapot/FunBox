@@ -7,9 +7,11 @@ description = "Instruction set simulator for the FunBox core"
 publish = false
 
 [dependencies]
-iss-schema = { path = "schema" }
+isa = { path = "../isa" }
 rustc_apfloat = "=0.2.3"
-toml = "0.8"
+
+[dev-dependencies]
+isa = { path = "../isa", features = ["test-utils"] }
 
 [lints]
 workspace = true
