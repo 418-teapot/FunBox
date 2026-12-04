@@ -75,64 +75,34 @@ impl InstructionSpec {
     }
 }
 
+/// The spec of the field called `name`, which spans the bits `msb..=lsb`.
+const fn field(
+    name: &'static str,
+    msb: u32,
+    lsb: u32,
+    kind: FieldKind,
+) -> FieldSpec {
+    FieldSpec {
+        name,
+        msb,
+        lsb,
+        kind,
+    }
+}
+
 /// The two-register format: `rd` receives the sum of `rs1` and `rs2`.
 static FORMAT_RR: FormatSpec = FormatSpec {
     assembly: "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {rs2}",
     fields: &[
-        FieldSpec {
-            name: "opcode",
-            msb: 63,
-            lsb: 55,
-            kind: FieldKind::Opcode,
-        },
-        FieldSpec {
-            name: "type",
-            msb: 54,
-            lsb: 50,
-            kind: FieldKind::Type,
-        },
-        FieldSpec {
-            name: "rounding",
-            msb: 49,
-            lsb: 47,
-            kind: FieldKind::Rounding,
-        },
-        FieldSpec {
-            name: "sat",
-            msb: 46,
-            lsb: 46,
-            kind: FieldKind::Bool,
-        },
-        FieldSpec {
-            name: "reserved0",
-            msb: 45,
-            lsb: 44,
-            kind: FieldKind::Reserved,
-        },
-        FieldSpec {
-            name: "rd",
-            msb: 43,
-            lsb: 38,
-            kind: FieldKind::Register,
-        },
-        FieldSpec {
-            name: "rs1",
-            msb: 37,
-            lsb: 32,
-            kind: FieldKind::Register,
-        },
-        FieldSpec {
-            name: "rs2",
-            msb: 31,
-            lsb: 26,
-            kind: FieldKind::Register,
-        },
-        FieldSpec {
-            name: "reserved1",
-            msb: 25,
-            lsb: 0,
-            kind: FieldKind::Reserved,
-        },
+        field("opcode", 63, 55, FieldKind::Opcode),
+        field("type", 54, 50, FieldKind::Type),
+        field("rounding", 49, 47, FieldKind::Rounding),
+        field("sat", 46, 46, FieldKind::Bool),
+        field("reserved0", 45, 44, FieldKind::Reserved),
+        field("rd", 43, 38, FieldKind::Register),
+        field("rs1", 37, 32, FieldKind::Register),
+        field("rs2", 31, 26, FieldKind::Register),
+        field("reserved1", 25, 0, FieldKind::Reserved),
     ],
 };
 
@@ -140,54 +110,14 @@ static FORMAT_RR: FormatSpec = FormatSpec {
 static FORMAT_RI: FormatSpec = FormatSpec {
     assembly: "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {imm}",
     fields: &[
-        FieldSpec {
-            name: "opcode",
-            msb: 63,
-            lsb: 55,
-            kind: FieldKind::Opcode,
-        },
-        FieldSpec {
-            name: "type",
-            msb: 54,
-            lsb: 50,
-            kind: FieldKind::Type,
-        },
-        FieldSpec {
-            name: "rounding",
-            msb: 49,
-            lsb: 47,
-            kind: FieldKind::Rounding,
-        },
-        FieldSpec {
-            name: "sat",
-            msb: 46,
-            lsb: 46,
-            kind: FieldKind::Bool,
-        },
-        FieldSpec {
-            name: "reserved0",
-            msb: 45,
-            lsb: 44,
-            kind: FieldKind::Reserved,
-        },
-        FieldSpec {
-            name: "rd",
-            msb: 43,
-            lsb: 38,
-            kind: FieldKind::Register,
-        },
-        FieldSpec {
-            name: "rs1",
-            msb: 37,
-            lsb: 32,
-            kind: FieldKind::Register,
-        },
-        FieldSpec {
-            name: "imm",
-            msb: 31,
-            lsb: 0,
-            kind: FieldKind::Immediate,
-        },
+        field("opcode", 63, 55, FieldKind::Opcode),
+        field("type", 54, 50, FieldKind::Type),
+        field("rounding", 49, 47, FieldKind::Rounding),
+        field("sat", 46, 46, FieldKind::Bool),
+        field("reserved0", 45, 44, FieldKind::Reserved),
+        field("rd", 43, 38, FieldKind::Register),
+        field("rs1", 37, 32, FieldKind::Register),
+        field("imm", 31, 0, FieldKind::Immediate),
     ],
 };
 
