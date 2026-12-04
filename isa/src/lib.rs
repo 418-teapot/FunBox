@@ -1,5 +1,5 @@
-//! The instruction set of the `FunBox` core: its types, rounding modes,
-//! formats, instructions and encoding.
+//! The instruction set of the `FunBox` core: its architectural state, types,
+//! rounding modes, formats, instructions and encoding.
 //!
 //! [`asm`] reads and writes the assembly text of instructions, and [`bytecode`]
 //! their binary form. An [`Instruction`] pairs the static definition of its
@@ -26,6 +26,6 @@ pub use self::instruction::spec::{
 };
 pub use self::instruction::{Instruction, WordBuilder, decode};
 pub use self::registers::{
-    GPR_COUNT, GPR_ZERO, PREDICATE_COUNT, PREDICATE_TRUE,
+    GPR_COUNT, GPR_ZERO, PC_BITS, PC_RESET, PREDICATE_COUNT, PREDICATE_TRUE,
 };
 pub use self::value::{RoundingMode, Type, Value};

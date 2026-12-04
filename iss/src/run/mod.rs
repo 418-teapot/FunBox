@@ -27,6 +27,9 @@ pub struct Step {
     pub step: usize,
     /// Byte offset of the instruction, [`WIDTH`] bytes per step.
     pub offset: usize,
+    /// The program counter before the instruction executed: the byte address
+    /// at which the instruction sat.
+    pub pc: u64,
     /// The instruction that executed.
     pub instruction: Instruction,
     /// The write the instruction made, absent when `rd` is `r0`.
@@ -85,18 +88,20 @@ impl Runner {
         &self.regs
     }
 
-    /// Executes `instruction` at the current step, then advances one step.
+    /// Executes `instruction` at the current step, then advances one step and
+    /// the program counter by [`WIDTH`] bytes.
     ///
     /// # Errors
     ///
     /// Returns [`RunError`] when [`execute`] rejects the instruction; the
-    /// register file and the step then stay as they were.
+    /// register file, the program counter and the step then stay as they were.
     pub fn step(
         &mut self,
         instruction: &Instruction,
     ) -> Result<Step, RunError> {
         let index = self.step;
         let offset = index * WIDTH;
+        let pc = self.regs.read_pc();
 
         execute(instruction, &mut self.regs).map_err(|source| RunError {
             step: index,
@@ -106,10 +111,12 @@ impl Runner {
         })?;
 
         self.step = index + 1;
+        self.regs.write_pc(pc + WIDTH as u64);
 
         Ok(Step {
             step: index,
             offset,
+            pc,
             instruction: *instruction,
             writeback: self.writeback(instruction),
         })

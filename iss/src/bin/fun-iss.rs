@@ -19,11 +19,13 @@ enum Line {
     Step {
         step: usize,
         offset: usize,
+        pc: String,
         word: String,
         asm: String,
         writes: BTreeMap<String, String>,
     },
     Final {
+        pc: String,
         preds: Vec<bool>,
         regs: Vec<String>,
     },
@@ -40,6 +42,7 @@ impl Line {
         Self::Step {
             step: step.step,
             offset: step.offset,
+            pc: hex(step.pc),
             word: hex(step.instruction.word()),
             asm: asm::text(&step.instruction),
             writes,
@@ -48,6 +51,7 @@ impl Line {
 
     fn final_state(regs: &Regs) -> Self {
         Self::Final {
+            pc: hex(regs.read_pc()),
             preds: (0..PREDICATE_COUNT)
                 .map(|index| regs.read_predicate(index))
                 .collect(),
@@ -67,24 +71,27 @@ impl Serialize for Line {
             Self::Step {
                 step,
                 offset,
+                pc,
                 word,
                 asm,
                 writes,
             } => {
-                let mut line = serializer.serialize_map(Some(6))?;
+                let mut line = serializer.serialize_map(Some(7))?;
 
                 line.serialize_entry("kind", "step")?;
                 line.serialize_entry("step", step)?;
                 line.serialize_entry("offset", offset)?;
+                line.serialize_entry("pc", pc)?;
                 line.serialize_entry("word", word)?;
                 line.serialize_entry("asm", asm)?;
                 line.serialize_entry("writes", writes)?;
                 line.end()
             }
-            Self::Final { preds, regs } => {
-                let mut line = serializer.serialize_map(Some(3))?;
+            Self::Final { pc, preds, regs } => {
+                let mut line = serializer.serialize_map(Some(4))?;
 
                 line.serialize_entry("kind", "final")?;
+                line.serialize_entry("pc", pc)?;
                 line.serialize_entry("preds", preds)?;
                 line.serialize_entry("regs", regs)?;
                 line.end()

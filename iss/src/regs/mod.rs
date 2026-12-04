@@ -1,6 +1,6 @@
 //! Register file of the simulated core.
 
-use isa::{GPR_ZERO, PREDICATE_TRUE};
+use isa::{GPR_ZERO, PC_RESET, PREDICATE_TRUE};
 
 #[cfg(test)]
 mod test;
@@ -32,22 +32,26 @@ const fn reset_predicates() -> [bool; PREDICATE_COUNT] {
     predicates
 }
 
-/// A file of [`GPR_COUNT`] general-purpose registers and [`PREDICATE_COUNT`]
-/// predicates, in which `r0` and `pt` hold a slot but ignore writes.
+/// A file of [`GPR_COUNT`] general-purpose registers, [`PREDICATE_COUNT`]
+/// predicates and the program counter, in which `r0` and `pt` hold a slot but
+/// ignore writes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Regs {
     gprs: [u64; GPR_COUNT],
     predicates: [bool; PREDICATE_COUNT],
+    pc: u64,
 }
 
 impl Regs {
     /// Architectural reset state: every general-purpose register holds zero,
-    /// `p0` to `p6` hold false, and `pt` holds true.
+    /// `p0` to `p6` hold false, `pt` holds true, and the program counter
+    /// holds [`isa::PC_RESET`].
     ///
     /// This is not a configurable default; the core always resets to it.
     pub const RESET: Self = Self {
         gprs: [0; GPR_COUNT],
         predicates: reset_predicates(),
+        pc: PC_RESET,
     };
 
     /// The value of the general-purpose register `index`.
@@ -92,5 +96,16 @@ impl Regs {
         if predicate_is_writable(index) {
             self.predicates[index] = value;
         }
+    }
+
+    /// The program counter, a byte address of the next instruction.
+    #[must_use]
+    pub const fn read_pc(&self) -> u64 {
+        self.pc
+    }
+
+    /// Stores `value` in the program counter.
+    pub const fn write_pc(&mut self, value: u64) {
+        self.pc = value;
     }
 }

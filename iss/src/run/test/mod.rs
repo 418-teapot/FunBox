@@ -21,19 +21,20 @@ fn program_steps_record_every_writeback() -> TestResult {
         add(Type::U64, RoundingMode::None, false, 2, 1, 1)?,
     ];
     let expected = [
-        (0, 0, None),
-        (1, 8, Some(writeback(1, 0))),
-        (2, 16, Some(writeback(1, 3))),
-        (3, 24, Some(writeback(2, 6))),
+        (0, 0, 0, None),
+        (1, 8, 8, Some(writeback(1, 0))),
+        (2, 16, 16, Some(writeback(1, 3))),
+        (3, 24, 24, Some(writeback(2, 6))),
     ];
     let mut runner = Runner::reset();
 
-    for (instruction, (index, offset, writeback)) in
+    for (instruction, (index, offset, pc, writeback)) in
         program.iter().zip(expected)
     {
         let Step {
             step: taken,
             offset: taken_offset,
+            pc: taken_pc,
             instruction: executed,
             writeback: recorded,
         } = runner.step(instruction)?;
@@ -43,6 +44,7 @@ fn program_steps_record_every_writeback() -> TestResult {
             offset, taken_offset,
             "step {index} reported another offset"
         );
+        assert_eq!(pc, taken_pc, "step {index} reported another pc");
         assert_eq!(*instruction, executed, "step {index} ran another word");
         assert_eq!(
             writeback, recorded,
@@ -54,6 +56,7 @@ fn program_steps_record_every_writeback() -> TestResult {
 
     reference.write_gpr(1, 3);
     reference.write_gpr(2, 6);
+    reference.write_pc(32);
 
     assert_eq!(
         runner.regs(),
@@ -71,6 +74,8 @@ fn failing_step_reports_its_position_without_advancing() -> TestResult {
     let mut runner = Runner::reset();
 
     runner.step(&good)?;
+
+    assert_eq!(runner.regs().read_pc(), 8, "a step did not advance the pc");
 
     let before = runner.regs().clone();
     let error = match runner.step(&bad) {
@@ -97,6 +102,12 @@ fn failing_step_reports_its_position_without_advancing() -> TestResult {
     let next = runner.step(&good)?;
 
     assert_eq!(next.step, 1, "the failed step advanced the count");
+    assert_eq!(next.pc, 8, "the retried step reported another pc");
+    assert_eq!(
+        runner.regs().read_pc(),
+        16,
+        "the retried step did not advance the pc"
+    );
 
     Ok(())
 }

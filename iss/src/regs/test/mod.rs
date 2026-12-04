@@ -83,3 +83,21 @@ fn zero_gpr_ignores_writes() {
 
     assert_eq!(regs.read_gpr(0), 0);
 }
+
+#[test]
+fn the_program_counter_starts_at_zero() {
+    let regs = Regs::RESET;
+
+    assert_eq!(regs.read_pc(), 0, "the program counter did not reset");
+}
+
+#[test]
+fn the_program_counter_round_trips_its_value() {
+    let mut regs = Regs::RESET;
+
+    for value in [1, 8, 0x1000, u64::MAX] {
+        regs.write_pc(value);
+
+        assert_eq!(regs.read_pc(), value, "the program counter lost {value}");
+    }
+}
