@@ -1,18 +1,14 @@
-//! Tests of the ISA crate.
+//! Fixtures and helpers the ISA tests share.
 
-mod asm;
-mod binary;
-mod codec;
-mod spec;
-
-use crate::InstructionSpec;
 use crate::asm::SourceErrorKind as Kind;
-use crate::format::{FieldKind, FieldSpec, FormatSpec};
-use crate::spec::Operation;
 use crate::test_utils::build;
-use crate::{Instruction, RoundingMode, Type, Value};
+use crate::{
+    FieldKind, FieldSpec, FormatSpec, Instruction, InstructionSpec, Operation,
+    RoundingMode, Type, Value,
+};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+/// What a test returns.
+pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Builds an instruction of `name` with the given type, rounding mode and
 /// flag.
@@ -66,7 +62,7 @@ pub fn assert_error(
 }
 
 /// The instruction the ISA must define under `name`.
-fn spec(
+pub fn spec(
     name: &str,
 ) -> Result<&'static InstructionSpec, Box<dyn std::error::Error>> {
     crate::find(name).ok_or_else(|| -> Box<dyn std::error::Error> {

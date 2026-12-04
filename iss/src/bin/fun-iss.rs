@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use isa::{Instruction, asm, binary};
+use isa::{Instruction, asm, bytecode};
 use iss::regs::{GPR_COUNT, PREDICATE_COUNT, Regs};
 use iss::run::{RunError, Runner, Step, Writeback};
 use serde::Serialize;
@@ -108,7 +108,7 @@ fn run() -> Result<(), String> {
     let args::Arguments { input, output } = args::read(USAGE)?;
     let bytes = fs::read(&input)
         .map_err(|error| format!("cannot read {}: {error}", input.display()))?;
-    let instructions = binary::decode(&bytes)
+    let instructions = bytecode::decode(&bytes)
         .map_err(|error| format!("{}: {error}", input.display()))?;
     let trace = trace(&instructions)
         .map_err(|error| format!("{}: {error}", input.display()))?;

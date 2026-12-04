@@ -1,30 +1,19 @@
 //! Instructions, the words that encode them, and their construction.
 
+pub mod error;
+pub mod format;
+pub mod spec;
+
+#[cfg(test)]
+mod test;
+
 use std::fmt;
 
-use crate::error::Error;
-use crate::format::{FieldKind, FieldSpec, fits};
-use crate::rounding::RoundingMode;
-use crate::spec::InstructionSpec;
-use crate::r#type::Type;
+use self::error::Error;
+use self::format::{FieldKind, FieldSpec, fits};
+use self::spec::InstructionSpec;
+use crate::value::{RoundingMode, Type, Value};
 use crate::{GPR_COUNT, INSTRUCTIONS, PREDICATE_COUNT};
-
-/// The value of one field of a word.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Value {
-    /// A type of the ISA.
-    Type(Type),
-    /// A rounding mode of the ISA.
-    Rounding(RoundingMode),
-    /// A one-bit flag.
-    Flag(bool),
-    /// The index of a general-purpose register.
-    Gpr(usize),
-    /// The index of a predicate.
-    Predicate(usize),
-    /// An immediate value.
-    Immediate(u32),
-}
 
 /// One instruction: the static definition of it and the word that encodes it.
 ///

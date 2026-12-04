@@ -9,8 +9,8 @@ pub enum SourceErrorKind {
     UnknownInstruction(String),
     /// The ISA has no type of this name.
     UnknownType(String),
-    /// The mnemonic carries a modifier the template of the format does not
-    /// place here, such as `.none` or `.false`.
+    /// The mnemonic carries a modifier that is not accepted here, such as
+    /// `.none` or `.false`.
     UnknownModifier(String),
     /// The text does not continue with what the template states here.
     Expected(String),

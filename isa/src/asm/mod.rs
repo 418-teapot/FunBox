@@ -4,6 +4,9 @@ mod cursor;
 mod error;
 mod template;
 
+#[cfg(test)]
+mod test;
+
 use crate::{Instruction, InstructionSpec};
 
 use self::cursor::Cursor;

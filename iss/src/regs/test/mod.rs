@@ -1,5 +1,3 @@
-//! Tests for the register file.
-
 use super::{GPR_COUNT, PREDICATE_COUNT, Regs};
 use isa::PREDICATE_TRUE;
 

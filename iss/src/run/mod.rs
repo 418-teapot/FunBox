@@ -3,7 +3,7 @@
 use std::fmt;
 
 use isa::Instruction;
-use isa::binary::WIDTH;
+use isa::bytecode::WIDTH;
 
 use crate::execute::{ExecuteError, RD, execute};
 use crate::regs::{Regs, gpr_is_writable};
@@ -118,7 +118,6 @@ impl Runner {
     fn writeback(&self, instruction: &Instruction) -> Option<Writeback> {
         let register = instruction.gpr_of(RD)?;
 
-        // A register that discards writes has no write to record.
         if !gpr_is_writable(register) {
             return None;
         }

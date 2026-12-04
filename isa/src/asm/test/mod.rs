@@ -1,12 +1,9 @@
-//! Tests for the assembly text tools.
+mod template;
 
-use super::TestResult;
 use crate::asm::{self, SourceErrorKind as Kind};
-use crate::format::FieldKind;
-use crate::test::{assert_error, sample};
-use crate::{Instruction, RoundingMode, Type};
+use crate::test::{TestResult, assert_error, sample};
+use crate::{FieldKind, Instruction, RoundingMode, Type};
 
-/// Returns the word of `instruction` with every reserved bit set.
 fn all_reserved_bits(instruction: &Instruction) -> u64 {
     let mut word = instruction.word();
 

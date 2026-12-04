@@ -2,15 +2,12 @@
 
 use std::fmt::Write as _;
 
-use crate::format::{FieldKind, FieldSpec};
-use crate::instruction::{Instruction, Value};
-use crate::spec::InstructionSpec;
+use crate::{FieldKind, FieldSpec, Instruction, InstructionSpec, Value};
 use crate::{GPR_COUNT, PREDICATE_TRUE, RoundingMode, Type};
 
 use super::cursor::Cursor;
 use super::error::SourceErrorKind;
 
-/// The placeholder that stands for the name of the instruction.
 const NAME: &str = "name";
 
 /// What a template asks the text for at one position.
@@ -40,8 +37,10 @@ impl Template {
     /// # Panics
     ///
     /// Panics if the template of `spec` names a field the format lacks, names
-    /// a field twice, or separates its operands with anything but commas. The
-    /// tests of the formats hold the templates of the ISA to this shape.
+    /// a field twice, names a field that carries no operand, such as the
+    /// opcode or a reserved field, or separates its operands with anything
+    /// but commas. The tests of the formats hold the templates of the ISA to
+    /// this shape.
     pub(super) fn new(spec: &'static InstructionSpec) -> Self {
         let pieces = split(spec);
         let split = pieces
@@ -609,6 +608,3 @@ const fn is_name_char(character: char) -> bool {
 const fn is_operand_char(character: char) -> bool {
     !matches!(character, ' ' | '\t' | ',')
 }
-
-#[cfg(test)]
-mod test;

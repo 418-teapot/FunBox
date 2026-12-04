@@ -1,6 +1,7 @@
 //! The instructions of the core and their static definitions.
 
-use crate::format::{FieldKind, FieldSpec, FormatSpec};
+use super::WordBuilder;
+use super::format::{FieldKind, FieldSpec, FormatSpec};
 
 /// The operation an instruction performs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,12 +71,11 @@ impl InstructionSpec {
 
     /// The builder of a word for the instruction, holding its fixed bits.
     #[must_use]
-    pub const fn builder(&'static self) -> crate::WordBuilder {
-        crate::WordBuilder::new(self)
+    pub const fn builder(&'static self) -> WordBuilder {
+        WordBuilder::new(self)
     }
 }
 
-/// The spec of the field called `name`, which spans the bits `msb..=lsb`.
 const fn field(
     name: &'static str,
     msb: u32,

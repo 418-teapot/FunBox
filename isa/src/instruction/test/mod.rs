@@ -1,19 +1,19 @@
-//! Tests for encoding and decoding between instructions and words.
+mod format;
+mod spec;
 
-use super::{PREDICATED, PREDICATED_OP, TestResult, spec};
-use crate::format::{FieldKind, FieldSpec, FormatSpec, width_mask};
+use super::format::width_mask;
+use crate::test::{PREDICATED_OP, TestResult, spec};
 use crate::test_utils::{add, addi};
 use crate::{
-    Error, GPR_COUNT, INSTRUCTIONS, Instruction, InstructionSpec, Operation,
-    PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode, Type, Value, decode,
+    Error, FieldKind, FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS,
+    Instruction, InstructionSpec, Operation, PREDICATE_COUNT, PREDICATE_TRUE,
+    RoundingMode, Type, Value, decode,
 };
 
-/// Returns `word` with the bits of `field` replaced by `value`.
 fn set_field(word: u64, field: &FieldSpec, value: u64) -> u64 {
     (word & !field.mask()) | value << field.lsb
 }
 
-/// Asserts that both instructions read the same operand values.
 #[track_caller]
 fn assert_same_operands(left: &Instruction, right: &Instruction) {
     for field in left.spec().format.fields {
@@ -27,7 +27,6 @@ fn assert_same_operands(left: &Instruction, right: &Instruction) {
     }
 }
 
-/// Asserts that `instruction` survives the word form unchanged.
 fn assert_round_trip(
     instruction: &Instruction,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -267,7 +266,6 @@ fn the_builder_checks_the_fields_it_is_given() -> TestResult {
         add.builder().set("reserved1", Value::Immediate(1)).err(),
         Some(Error::WrongKind("reserved1".to_owned()))
     );
-    // A flag has the wrong kind for a register field.
     assert_eq!(
         add.builder().set("rd", Value::Flag(true)).err(),
         Some(Error::WrongKind("rd".to_owned()))
@@ -316,7 +314,6 @@ fn the_builder_refuses_to_set_a_field_twice() -> TestResult {
         );
     }
 
-    // The fields of the mnemonic are refused the same way.
     assert_eq!(
         add.builder()
             .set("type", Value::Type(Type::U64))?
@@ -429,9 +426,4 @@ fn a_predicate_and_a_register_do_not_stand_in_for_each_other() {
         Some(Error::RegisterOutOfRange("pd".to_owned())),
         "the predicate past the ones of the ISA was accepted"
     );
-}
-
-#[test]
-fn a_predicate_field_is_an_operand() {
-    assert!(PREDICATED.fields[1].needs_value(), "pd carries an operand");
 }

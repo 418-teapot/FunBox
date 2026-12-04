@@ -1,5 +1,3 @@
-//! Tests for the execution of decoded instructions.
-
 mod float;
 mod integer;
 

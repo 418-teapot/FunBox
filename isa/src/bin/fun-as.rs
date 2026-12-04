@@ -1,7 +1,4 @@
 //! `fun-as`: the assembler of the `FunBox` core.
-//!
-//! Reads the assembly text of a program and writes its binary form, and writes
-//! the output file only when the whole input assembles.
 
 use std::fs;
 use std::io::{self, Write};
@@ -11,7 +8,6 @@ use isa::asm;
 
 mod args;
 
-/// The usage line of the command.
 const USAGE: &str = "usage: fun-as input.s -o output.bin";
 
 fn main() -> ExitCode {
@@ -32,6 +28,6 @@ fn run() -> Result<(), String> {
     let instructions = asm::assemble(&source)
         .map_err(|error| format!("{}: {error}", input.display()))?;
 
-    fs::write(&output, isa::binary::encode(&instructions))
+    fs::write(&output, isa::bytecode::encode(&instructions))
         .map_err(|error| format!("cannot write {}: {error}", output.display()))
 }

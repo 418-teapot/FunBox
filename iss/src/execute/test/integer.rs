@@ -1,5 +1,3 @@
-//! Public execution tests of the integer types.
-
 use super::TestResult;
 use crate::execute::execute;
 use crate::regs::Regs;

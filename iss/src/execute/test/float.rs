@@ -1,5 +1,3 @@
-//! Execution tests of the floating-point types.
-
 use std::cmp::Ordering;
 
 use isa::test_utils::{add, addi};

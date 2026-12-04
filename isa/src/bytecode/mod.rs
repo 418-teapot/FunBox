@@ -4,6 +4,9 @@
 //! little-endian, so the file holds no header, address or padding and its
 //! length is a multiple of [`WIDTH`].
 
+#[cfg(test)]
+mod test;
+
 use std::fmt;
 
 use crate::Instruction;

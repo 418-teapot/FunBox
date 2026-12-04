@@ -1,17 +1,8 @@
-//! Tests of the templates, which split the assembly text into its parts and
-//! read and write it back.
-//!
-//! The tests of the predicates stand here although no instruction of the ISA
-//! carries them yet: their format and their instruction stand in the tests of
-//! the crate.
-
 use crate::asm::cursor::Cursor;
 use crate::asm::template::{Mismatch, Template};
 use crate::asm::{self, SourceErrorKind as Kind};
-use crate::test::{PREDICATED_OP, assert_error, sample};
+use crate::test::{PREDICATED_OP, TestResult, assert_error, sample};
 use crate::{Instruction, PREDICATE_TRUE, RoundingMode, Type};
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn read(source: &str) -> Result<Instruction, Mismatch> {
     let template = Template::new(&PREDICATED_OP);
