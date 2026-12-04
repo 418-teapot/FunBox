@@ -80,20 +80,20 @@ pub fn execute(
         .flag_of(SAT)
         .ok_or(ExecuteError::MissingField(SAT))?;
     let rd = instruction
-        .register_of(RD)
+        .gpr_of(RD)
         .ok_or(ExecuteError::MissingField(RD))?;
     let lhs = Operand::Register(
-        regs.read(
+        regs.read_gpr(
             instruction
-                .register_of(RS1)
+                .gpr_of(RS1)
                 .ok_or(ExecuteError::MissingField(RS1))?,
         ),
     );
     let rhs = match instruction.spec().operation {
         Operation::Add => Operand::Register(
-            regs.read(
+            regs.read_gpr(
                 instruction
-                    .register_of(RS2)
+                    .gpr_of(RS2)
                     .ok_or(ExecuteError::MissingField(RS2))?,
             ),
         ),
@@ -105,7 +105,7 @@ pub fn execute(
     };
     let value = add(kind, rounding, lhs, rhs, sat)?;
 
-    regs.write(rd, value);
+    regs.write_gpr(rd, value);
 
     Ok(())
 }

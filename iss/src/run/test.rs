@@ -52,8 +52,8 @@ fn program_steps_record_every_writeback() -> TestResult {
 
     let mut reference = Regs::RESET;
 
-    reference.write(1, 3);
-    reference.write(2, 6);
+    reference.write_gpr(1, 3);
+    reference.write_gpr(2, 6);
 
     assert_eq!(
         runner.regs(),

@@ -23,6 +23,7 @@
 # CHECK-SAME: "asm":"addi.gpr.u64 r0, r2, 0x00000000",
 # CHECK-SAME: "writes":{}}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"final",
+# CHECK-SAME: "preds":[false,false,false,false,false,false,false,true],
 # CHECK-SAME: "regs":["0000000000000000",
 # CHECK-SAME: "0000000000000005",
 # CHECK-SAME: "000000000000000a"

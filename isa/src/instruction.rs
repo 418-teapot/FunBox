@@ -7,7 +7,7 @@ use crate::format::{FieldKind, FieldSpec, fits};
 use crate::rounding::RoundingMode;
 use crate::spec::InstructionSpec;
 use crate::r#type::Type;
-use crate::{INSTRUCTIONS, REGISTER_COUNT};
+use crate::{GPR_COUNT, INSTRUCTIONS, PREDICATE_COUNT};
 
 /// The value of one field of a word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,8 +18,10 @@ pub enum Value {
     Rounding(RoundingMode),
     /// A one-bit flag.
     Flag(bool),
-    /// The number of a register.
-    Register(usize),
+    /// The index of a general-purpose register.
+    Gpr(usize),
+    /// The index of a predicate.
+    Predicate(usize),
     /// An immediate value.
     Immediate(u32),
 }
@@ -41,8 +43,9 @@ impl Instruction {
     ///
     /// Returns [`Error::InvalidEncoding`] when `word` does not carry the fixed
     /// bits of `spec`, or when a field of it holds a code that the ISA does
-    /// not define: an unmapped type or rounding code, or a register index
-    /// outside the register file.
+    /// not define: an unmapped type or rounding code, or a general-purpose
+    /// register index outside [`GPR_COUNT`], or a predicate index outside
+    /// [`PREDICATE_COUNT`].
     pub fn new(
         spec: &'static InstructionSpec,
         word: u64,
@@ -83,7 +86,10 @@ impl Instruction {
                 Value::Rounding(RoundingMode::from_code(code)?)
             }
             FieldKind::Bool => Value::Flag(code != 0),
-            FieldKind::Register => Value::Register(usize::try_from(code).ok()?),
+            FieldKind::Gpr => Value::Gpr(usize::try_from(code).ok()?),
+            FieldKind::Predicate => {
+                Value::Predicate(usize::try_from(code).ok()?)
+            }
             FieldKind::Immediate => Value::Immediate(u32::try_from(code).ok()?),
             FieldKind::Opcode | FieldKind::Reserved => return None,
         })
@@ -116,11 +122,21 @@ impl Instruction {
         }
     }
 
-    /// The register index the field called `name` stores.
+    /// The index of the general-purpose register the field called `name`
+    /// stores.
     #[must_use]
-    pub fn register_of(&self, name: &str) -> Option<usize> {
+    pub fn gpr_of(&self, name: &str) -> Option<usize> {
         match self.value(name)? {
-            Value::Register(index) => Some(index),
+            Value::Gpr(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// The index of the predicate the field called `name` stores.
+    #[must_use]
+    pub fn predicate_of(&self, name: &str) -> Option<usize> {
+        match self.value(name)? {
+            Value::Predicate(index) => Some(index),
             _ => None,
         }
     }
@@ -145,15 +161,11 @@ impl Instruction {
                     RoundingMode::from_code(field.read(self.word))
                         .ok_or(Error::InvalidEncoding)?;
                 }
-                FieldKind::Register => {
-                    let Ok(index) = usize::try_from(field.read(self.word))
-                    else {
-                        return Err(Error::InvalidEncoding);
-                    };
-
-                    if index >= REGISTER_COUNT {
-                        return Err(Error::InvalidEncoding);
-                    }
+                FieldKind::Gpr => {
+                    check_index(field.read(self.word), GPR_COUNT)?;
+                }
+                FieldKind::Predicate => {
+                    check_index(field.read(self.word), PREDICATE_COUNT)?;
                 }
                 FieldKind::Opcode
                 | FieldKind::Bool
@@ -212,8 +224,9 @@ impl WordBuilder {
     /// ([`Error::UnknownField`]), when the field already holds a value
     /// ([`Error::DuplicateField`]), when `value` has another kind than the
     /// field ([`Error::WrongKind`]), when it is too wide for the bits of the
-    /// field ([`Error::TooWide`]), or when it is a register index outside the
-    /// register file ([`Error::RegisterOutOfRange`]).
+    /// field ([`Error::TooWide`]), or when it is the index of a register or a
+    /// predicate and that index is at or past [`GPR_COUNT`] or
+    /// [`PREDICATE_COUNT`] respectively ([`Error::RegisterOutOfRange`]).
     pub fn set(mut self, name: &str, value: Value) -> Result<Self, Error> {
         let Some(index) = self
             .spec
@@ -267,18 +280,31 @@ fn code_of(field: &FieldSpec, name: &str, value: Value) -> Result<u64, Error> {
         (FieldKind::Rounding, Value::Rounding(mode)) => mode.code(),
         (FieldKind::Bool, Value::Flag(flag)) => u64::from(flag),
         (FieldKind::Immediate, Value::Immediate(imm)) => u64::from(imm),
-        (FieldKind::Register, Value::Register(index)) => {
-            if index >= REGISTER_COUNT {
-                return Err(Error::RegisterOutOfRange(name.to_owned()));
-            }
-
-            u64::try_from(index)
-                .map_err(|_| Error::RegisterOutOfRange(name.to_owned()))?
+        (FieldKind::Gpr, Value::Gpr(index)) => {
+            checked_code(name, index, GPR_COUNT)?
+        }
+        (FieldKind::Predicate, Value::Predicate(index)) => {
+            checked_code(name, index, PREDICATE_COUNT)?
         }
         _ => return Err(Error::WrongKind(name.to_owned())),
     };
 
     Ok(code)
+}
+
+fn checked_code(name: &str, index: usize, count: usize) -> Result<u64, Error> {
+    if index >= count {
+        return Err(Error::RegisterOutOfRange(name.to_owned()));
+    }
+
+    Ok(index as u64)
+}
+
+fn check_index(code: u64, count: usize) -> Result<(), Error> {
+    match usize::try_from(code) {
+        Ok(index) if index < count => Ok(()),
+        _ => Err(Error::InvalidEncoding),
+    }
 }
 
 /// Decodes `word` into the instruction of the ISA that it encodes.

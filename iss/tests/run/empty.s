@@ -5,6 +5,7 @@
 
 # CHECK-NOT: {{.}}
 # CHECK: {{^}}{"kind":"final",
+# CHECK-SAME: "preds":[false,false,false,false,false,false,false,true],
 # CHECK-SAME: "regs":["0000000000000000"
 # The remaining 63 registers are zero.
 # CHECK-SAME: {{(,"0000000000000000"){63}\][}]$}}

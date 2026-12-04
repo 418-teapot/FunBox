@@ -20,9 +20,9 @@ pub enum SourceErrorKind {
     MissingComma,
     /// The line continues past the last operand of the template.
     TrailingText(String),
-    /// The operand is not a register of the register file.
+    /// The operand is not a general-purpose register or a predicate.
     InvalidRegister(String),
-    /// The register index is outside the register file.
+    /// The index is outside the registers or the predicates of the ISA.
     RegisterOutOfRange(String),
     /// The operand is not an immediate value.
     InvalidImmediate(String),
@@ -55,12 +55,13 @@ impl fmt::Display for SourceErrorKind {
                 write!(formatter, "unexpected text {text:?}")
             }
             Self::InvalidRegister(text) => {
-                write!(formatter, "{text:?} is not a register")
+                write!(formatter, "{text:?} is not a register or a predicate")
             }
             Self::RegisterOutOfRange(text) => {
                 write!(
                     formatter,
-                    "the register {text:?} is outside the register file"
+                    "the index {text:?} is outside the registers or predicates \
+                     of the ISA"
                 )
             }
             Self::InvalidImmediate(text) => {

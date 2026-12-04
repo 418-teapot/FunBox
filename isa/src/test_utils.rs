@@ -48,9 +48,9 @@ pub fn add(
             ("type", Value::Type(kind)),
             ("rounding", Value::Rounding(rounding)),
             ("sat", Value::Flag(sat)),
-            ("rd", Value::Register(rd)),
-            ("rs1", Value::Register(rs1)),
-            ("rs2", Value::Register(rs2)),
+            ("rd", Value::Gpr(rd)),
+            ("rs1", Value::Gpr(rs1)),
+            ("rs2", Value::Gpr(rs2)),
         ],
     )
 }
@@ -74,8 +74,8 @@ pub fn addi(
             ("type", Value::Type(kind)),
             ("rounding", Value::Rounding(rounding)),
             ("sat", Value::Flag(sat)),
-            ("rd", Value::Register(rd)),
-            ("rs1", Value::Register(rs1)),
+            ("rd", Value::Gpr(rd)),
+            ("rs1", Value::Gpr(rs1)),
             ("imm", Value::Immediate(imm)),
         ],
     )

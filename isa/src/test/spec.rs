@@ -2,11 +2,14 @@
 
 use super::{TestResult, spec};
 use crate::format::{FieldKind, FieldSpec, FormatSpec, fits};
-use crate::{INSTRUCTIONS, RoundingMode, Type};
+use crate::{
+    GPR_COUNT, GPR_ZERO, INSTRUCTIONS, PREDICATE_COUNT, PREDICATE_TRUE,
+    RoundingMode, Type,
+};
 
 const NAME: &str = "{name}";
 
-const REGISTER_WIDTH: u32 = 6;
+const GPR_WIDTH: u32 = 6;
 
 fn placeholders(assembly: &str) -> Result<Vec<&str>, String> {
     let mut labels = Vec::new();
@@ -131,7 +134,8 @@ fn assert_codes(format: &FormatSpec) -> Result<(), String> {
             FieldKind::Opcode
             | FieldKind::Bool
             | FieldKind::Reserved
-            | FieldKind::Register
+            | FieldKind::Gpr
+            | FieldKind::Predicate
             | FieldKind::Immediate => continue,
         };
 
@@ -249,9 +253,9 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
             ("rounding", 3, FieldKind::Rounding),
             ("sat", 1, FieldKind::Bool),
             ("reserved0", 2, FieldKind::Reserved),
-            ("rd", REGISTER_WIDTH, FieldKind::Register),
-            ("rs1", REGISTER_WIDTH, FieldKind::Register),
-            ("rs2", REGISTER_WIDTH, FieldKind::Register),
+            ("rd", GPR_WIDTH, FieldKind::Gpr),
+            ("rs1", GPR_WIDTH, FieldKind::Gpr),
+            ("rs2", GPR_WIDTH, FieldKind::Gpr),
             ("reserved1", 26, FieldKind::Reserved),
         ],
     );
@@ -264,8 +268,8 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
             ("rounding", 3, FieldKind::Rounding),
             ("sat", 1, FieldKind::Bool),
             ("reserved0", 2, FieldKind::Reserved),
-            ("rd", REGISTER_WIDTH, FieldKind::Register),
-            ("rs1", REGISTER_WIDTH, FieldKind::Register),
+            ("rd", GPR_WIDTH, FieldKind::Gpr),
+            ("rs1", GPR_WIDTH, FieldKind::Gpr),
             ("imm", u32::BITS, FieldKind::Immediate),
         ],
     );
@@ -282,6 +286,21 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
     );
 
     Ok(())
+}
+
+#[test]
+fn the_isa_holds_the_documented_instructions() {
+    let names: Vec<&str> = INSTRUCTIONS.iter().map(|spec| spec.name).collect();
+
+    assert_eq!(names, ["add", "addi"], "the instructions of the ISA");
+}
+
+#[test]
+fn the_isa_states_the_documented_registers_and_predicates() {
+    assert_eq!(GPR_COUNT, 64, "the general-purpose registers of the ISA");
+    assert_eq!(GPR_ZERO, 0, "the general-purpose register that holds zero");
+    assert_eq!(PREDICATE_COUNT, 8, "the predicates of the ISA");
+    assert_eq!(PREDICATE_TRUE, 7, "the predicate that holds true");
 }
 
 #[test]

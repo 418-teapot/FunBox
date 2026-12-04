@@ -55,10 +55,10 @@ fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() -> TestResul
             let mut regs = Regs::RESET;
             let mut reference = Regs::RESET;
 
-            regs.write(1, 5);
-            regs.write(2, 7);
-            reference.write(1, 5);
-            reference.write(2, 7);
+            regs.write_gpr(1, 5);
+            regs.write_gpr(2, 7);
+            reference.write_gpr(1, 5);
+            reference.write_gpr(2, 7);
 
             let instruction = build(kind, RoundingMode::None)?;
             let result = execute(&instruction, &mut regs);
@@ -87,8 +87,8 @@ fn rounded_add(
 ) -> Result<u64, Box<dyn std::error::Error>> {
     let mut regs = Regs::RESET;
 
-    regs.write(1, lhs);
-    regs.write(2, rhs);
+    regs.write_gpr(1, lhs);
+    regs.write_gpr(2, rhs);
 
     let instruction = add(kind, rounding, sat, 3, 1, 2)?;
     let result = execute(&instruction, &mut regs);
@@ -99,7 +99,7 @@ fn rounded_add(
         "{kind:?} {lhs:#x} + {rhs:#x} ({rounding:?}, sat {sat}) failed"
     );
 
-    Ok(regs.read(3))
+    Ok(regs.read_gpr(3))
 }
 
 fn rounded_addi(
@@ -111,7 +111,7 @@ fn rounded_addi(
 ) -> Result<u64, Box<dyn std::error::Error>> {
     let mut regs = Regs::RESET;
 
-    regs.write(1, lhs);
+    regs.write_gpr(1, lhs);
 
     let instruction = addi(kind, rounding, sat, 3, 1, imm)?;
     let result = execute(&instruction, &mut regs);
@@ -122,7 +122,7 @@ fn rounded_addi(
         "{kind:?} {lhs:#x} + {imm:#x} ({rounding:?}, sat {sat}) failed"
     );
 
-    Ok(regs.read(3))
+    Ok(regs.read_gpr(3))
 }
 
 #[test]

@@ -28,10 +28,10 @@ fn bool_never_adds() -> TestResult {
         let mut regs = Regs::RESET;
         let mut reference = Regs::RESET;
 
-        regs.write(1, 1);
-        regs.write(2, 1);
-        reference.write(1, 1);
-        reference.write(2, 1);
+        regs.write_gpr(1, 1);
+        regs.write_gpr(2, 1);
+        reference.write_gpr(1, 1);
+        reference.write_gpr(2, 1);
 
         let register_form = add(Type::Bool, rounding, false, 3, 1, 2)?;
         let immediate_form =

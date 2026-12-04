@@ -99,9 +99,9 @@ static FORMAT_RR: FormatSpec = FormatSpec {
         field("rounding", 49, 47, FieldKind::Rounding),
         field("sat", 46, 46, FieldKind::Bool),
         field("reserved0", 45, 44, FieldKind::Reserved),
-        field("rd", 43, 38, FieldKind::Register),
-        field("rs1", 37, 32, FieldKind::Register),
-        field("rs2", 31, 26, FieldKind::Register),
+        field("rd", 43, 38, FieldKind::Gpr),
+        field("rs1", 37, 32, FieldKind::Gpr),
+        field("rs2", 31, 26, FieldKind::Gpr),
         field("reserved1", 25, 0, FieldKind::Reserved),
     ],
 };
@@ -115,8 +115,8 @@ static FORMAT_RI: FormatSpec = FormatSpec {
         field("rounding", 49, 47, FieldKind::Rounding),
         field("sat", 46, 46, FieldKind::Bool),
         field("reserved0", 45, 44, FieldKind::Reserved),
-        field("rd", 43, 38, FieldKind::Register),
-        field("rs1", 37, 32, FieldKind::Register),
+        field("rd", 43, 38, FieldKind::Gpr),
+        field("rs1", 37, 32, FieldKind::Gpr),
         field("imm", 31, 0, FieldKind::Immediate),
     ],
 };

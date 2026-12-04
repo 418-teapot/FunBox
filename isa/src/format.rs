@@ -13,8 +13,10 @@ pub enum FieldKind {
     Bool,
     /// Bits that carry neither identity nor an operand.
     Reserved,
-    /// The number of a register.
-    Register,
+    /// The index of a general-purpose register.
+    Gpr,
+    /// The index of a predicate.
+    Predicate,
     /// An immediate value.
     Immediate,
 }
@@ -60,7 +62,8 @@ impl FieldSpec {
             FieldKind::Type
                 | FieldKind::Rounding
                 | FieldKind::Bool
-                | FieldKind::Register
+                | FieldKind::Gpr
+                | FieldKind::Predicate
                 | FieldKind::Immediate
         )
     }

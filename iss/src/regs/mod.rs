@@ -1,41 +1,96 @@
 //! Register file of the simulated core.
 
-use isa::REGISTER_COUNT;
+use isa::{GPR_ZERO, PREDICATE_TRUE};
 
 #[cfg(test)]
 mod test;
 
-/// Number of registers in the file.
-pub const COUNT: usize = REGISTER_COUNT;
+pub use isa::{GPR_COUNT, PREDICATE_COUNT};
 
-const ZERO: usize = 0;
+/// Whether a write to the general-purpose register at `index` takes effect.
+///
+/// An index past the file stays writable, so the write itself panics.
+#[must_use]
+pub(crate) const fn gpr_is_writable(index: usize) -> bool {
+    index != GPR_ZERO
+}
 
-/// A file of [`COUNT`] registers; `r0` reads as `0` and ignores writes.
+/// Whether a write to the predicate at `index` takes effect.
+///
+/// An index past the file stays writable, so the write itself panics.
+#[must_use]
+pub(crate) const fn predicate_is_writable(index: usize) -> bool {
+    index != PREDICATE_TRUE
+}
+
+/// The predicate state of the reset file: only `pt` holds true.
+const fn reset_predicates() -> [bool; PREDICATE_COUNT] {
+    let mut predicates = [false; PREDICATE_COUNT];
+
+    predicates[PREDICATE_TRUE] = true;
+
+    predicates
+}
+
+/// A file of [`GPR_COUNT`] general-purpose registers and [`PREDICATE_COUNT`]
+/// predicates, in which `r0` and `pt` hold a slot but ignore writes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Regs {
-    slots: [u64; COUNT],
+    gprs: [u64; GPR_COUNT],
+    predicates: [bool; PREDICATE_COUNT],
 }
 
 impl Regs {
-    /// Architectural reset state: every slot holds zero.
+    /// Architectural reset state: every general-purpose register holds zero,
+    /// `p0` to `p6` hold false, and `pt` holds true.
     ///
     /// This is not a configurable default; the core always resets to it.
-    pub const RESET: Self = Self { slots: [0; COUNT] };
+    pub const RESET: Self = Self {
+        gprs: [0; GPR_COUNT],
+        predicates: reset_predicates(),
+    };
 
+    /// The value of the general-purpose register `index`.
+    ///
     /// # Panics
     ///
     /// Panics if `index` is out of range.
     #[must_use]
-    pub const fn read(&self, index: usize) -> u64 {
-        self.slots[index]
+    pub const fn read_gpr(&self, index: usize) -> u64 {
+        self.gprs[index]
     }
 
+    /// Stores `value` in the general-purpose register `index`, unless that
+    /// register discards writes.
+    ///
     /// # Panics
     ///
     /// Panics if `index` is out of range.
-    pub const fn write(&mut self, index: usize, value: u64) {
-        if index != ZERO {
-            self.slots[index] = value;
+    pub const fn write_gpr(&mut self, index: usize, value: u64) {
+        if gpr_is_writable(index) {
+            self.gprs[index] = value;
+        }
+    }
+
+    /// The value of the predicate `index`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is out of range.
+    #[must_use]
+    pub const fn read_predicate(&self, index: usize) -> bool {
+        self.predicates[index]
+    }
+
+    /// Stores `value` in the predicate `index`, unless that predicate
+    /// discards writes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is out of range.
+    pub const fn write_predicate(&mut self, index: usize, value: bool) {
+        if predicate_is_writable(index) {
+            self.predicates[index] = value;
         }
     }
 }

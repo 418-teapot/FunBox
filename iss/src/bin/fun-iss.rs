@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use isa::{Instruction, asm, binary};
-use iss::regs::{COUNT, Regs};
+use iss::regs::{GPR_COUNT, PREDICATE_COUNT, Regs};
 use iss::run::{RunError, Runner, Step, Writeback};
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -24,6 +24,7 @@ enum Line {
         writes: BTreeMap<String, String>,
     },
     Final {
+        preds: Vec<bool>,
         regs: Vec<String>,
     },
 }
@@ -32,7 +33,6 @@ impl Line {
     fn step(step: &Step) -> Self {
         let mut writes = BTreeMap::new();
 
-        // A write to `r0` is discarded by the register file, so it is absent.
         if let Some(Writeback { register, value }) = step.writeback {
             writes.insert(format!("r{register}"), hex(value));
         }
@@ -48,7 +48,12 @@ impl Line {
 
     fn final_state(regs: &Regs) -> Self {
         Self::Final {
-            regs: (0..COUNT).map(|index| hex(regs.read(index))).collect(),
+            preds: (0..PREDICATE_COUNT)
+                .map(|index| regs.read_predicate(index))
+                .collect(),
+            regs: (0..GPR_COUNT)
+                .map(|index| hex(regs.read_gpr(index)))
+                .collect(),
         }
     }
 }
@@ -76,10 +81,11 @@ impl Serialize for Line {
                 line.serialize_entry("writes", writes)?;
                 line.end()
             }
-            Self::Final { regs } => {
-                let mut line = serializer.serialize_map(Some(2))?;
+            Self::Final { preds, regs } => {
+                let mut line = serializer.serialize_map(Some(3))?;
 
                 line.serialize_entry("kind", "final")?;
+                line.serialize_entry("preds", preds)?;
                 line.serialize_entry("regs", regs)?;
                 line.end()
             }

@@ -26,8 +26,8 @@ fn integer_addition_ignores_the_rounding_mode() -> TestResult {
         for (kind, lhs, rhs, imm, expected) in cases {
             let mut regs = Regs::RESET;
 
-            regs.write(1, lhs);
-            regs.write(2, rhs);
+            regs.write_gpr(1, lhs);
+            regs.write_gpr(2, rhs);
 
             let register_form = add(kind, rounding, false, 3, 1, 2)?;
             let immediate_form = addi(kind, rounding, false, 3, 1, imm)?;
@@ -38,7 +38,7 @@ fn integer_addition_ignores_the_rounding_mode() -> TestResult {
                 "{kind:?} {rounding:?} add failed"
             );
             assert_eq!(
-                regs.read(3),
+                regs.read_gpr(3),
                 expected,
                 "{kind:?} {rounding:?} add gave the wrong result"
             );
@@ -48,7 +48,7 @@ fn integer_addition_ignores_the_rounding_mode() -> TestResult {
                 "{kind:?} {rounding:?} addi failed"
             );
             assert_eq!(
-                regs.read(3),
+                regs.read_gpr(3),
                 expected,
                 "{kind:?} {rounding:?} addi gave the wrong result"
             );
@@ -65,8 +65,8 @@ fn overlapping_operands_read_the_original_values() -> TestResult {
     {
         let mut regs = Regs::RESET;
 
-        regs.write(1, 7);
-        regs.write(2, 9);
+        regs.write_gpr(1, 7);
+        regs.write_gpr(2, 9);
 
         let instruction =
             add(Type::U64, RoundingMode::None, false, rd, rs1, rs2)?;
@@ -74,7 +74,7 @@ fn overlapping_operands_read_the_original_values() -> TestResult {
 
         assert_eq!(result, Ok(()), "add r{rd}, r{rs1}, r{rs2} failed");
         assert_eq!(
-            regs.read(rd),
+            regs.read_gpr(rd),
             expected,
             "add r{rd}, r{rs1}, r{rs2} gave the wrong result"
         );
@@ -87,14 +87,14 @@ fn overlapping_operands_read_the_original_values() -> TestResult {
     ] {
         let mut regs = Regs::RESET;
 
-        regs.write(1, lhs);
+        regs.write_gpr(1, lhs);
 
         let instruction = addi(kind, RoundingMode::None, false, rd, rs1, imm)?;
         let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{kind:?} addi r{rd}, r{rs1} failed");
         assert_eq!(
-            regs.read(rd),
+            regs.read_gpr(rd),
             expected,
             "{kind:?} addi r{rd}, r{rs1}, {imm:#x} gave the wrong result"
         );
@@ -121,15 +121,15 @@ fn i64_addition_wraps_or_saturates() -> TestResult {
         let lhs_bits = u64::from_ne_bytes(lhs.to_ne_bytes());
         let rhs_bits = u64::from_ne_bytes(rhs.to_ne_bytes());
 
-        regs.write(1, lhs_bits);
-        regs.write(2, rhs_bits);
+        regs.write_gpr(1, lhs_bits);
+        regs.write_gpr(2, rhs_bits);
 
         let instruction = add(Type::I64, RoundingMode::None, sat, 3, 1, 2)?;
         let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{lhs} + {rhs} (sat {sat}) failed");
         assert_eq!(
-            regs.read(3),
+            regs.read_gpr(3),
             u64::from_ne_bytes(expected.to_ne_bytes()),
             "{lhs} + {rhs} (sat {sat}) gave the wrong result"
         );
@@ -150,15 +150,15 @@ fn u64_addition_wraps_or_saturates() -> TestResult {
     for (lhs, rhs, sat, expected) in cases {
         let mut regs = Regs::RESET;
 
-        regs.write(1, lhs);
-        regs.write(2, rhs);
+        regs.write_gpr(1, lhs);
+        regs.write_gpr(2, rhs);
 
         let instruction = add(Type::U64, RoundingMode::None, sat, 3, 1, 2)?;
         let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{lhs:#x} + {rhs:#x} (sat {sat}) failed");
         assert_eq!(
-            regs.read(3),
+            regs.read_gpr(3),
             expected,
             "{lhs:#x} + {rhs:#x} (sat {sat}) gave the wrong result"
         );
@@ -180,14 +180,14 @@ fn u64_immediate_zero_extends_and_wraps_or_saturates() -> TestResult {
     for (lhs, imm, sat, expected) in cases {
         let mut regs = Regs::RESET;
 
-        regs.write(1, lhs);
+        regs.write_gpr(1, lhs);
 
         let instruction = addi(Type::U64, RoundingMode::None, sat, 3, 1, imm)?;
         let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{lhs:#x} + {imm:#x} (sat {sat}) failed");
         assert_eq!(
-            regs.read(3),
+            regs.read_gpr(3),
             expected,
             "{lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
@@ -210,14 +210,14 @@ fn i64_immediate_sign_extends_and_wraps_or_saturates() -> TestResult {
     for (lhs, imm, sat, expected) in cases {
         let mut regs = Regs::RESET;
 
-        regs.write(1, u64::from_ne_bytes(lhs.to_ne_bytes()));
+        regs.write_gpr(1, u64::from_ne_bytes(lhs.to_ne_bytes()));
 
         let instruction = addi(Type::I64, RoundingMode::None, sat, 3, 1, imm)?;
         let result = execute(&instruction, &mut regs);
 
         assert_eq!(result, Ok(()), "{lhs} + {imm:#x} (sat {sat}) failed");
         assert_eq!(
-            regs.read(3),
+            regs.read_gpr(3),
             u64::from_ne_bytes(expected.to_ne_bytes()),
             "{lhs} + {imm:#x} (sat {sat}) gave the wrong result"
         );
@@ -234,8 +234,8 @@ fn add_result(
 ) -> Result<u64, Box<dyn std::error::Error>> {
     let mut regs = Regs::RESET;
 
-    regs.write(1, lhs);
-    regs.write(2, rhs);
+    regs.write_gpr(1, lhs);
+    regs.write_gpr(2, rhs);
 
     let instruction = add(kind, RoundingMode::None, sat, 3, 1, 2)?;
     let result = execute(&instruction, &mut regs);
@@ -246,7 +246,7 @@ fn add_result(
         "{kind:?} {lhs:#x} + {rhs:#x} (sat {sat}) failed"
     );
 
-    Ok(regs.read(3))
+    Ok(regs.read_gpr(3))
 }
 
 fn addi_result(
@@ -257,7 +257,7 @@ fn addi_result(
 ) -> Result<u64, Box<dyn std::error::Error>> {
     let mut regs = Regs::RESET;
 
-    regs.write(1, lhs);
+    regs.write_gpr(1, lhs);
 
     let instruction = addi(kind, RoundingMode::None, sat, 3, 1, imm)?;
     let result = execute(&instruction, &mut regs);
@@ -268,7 +268,7 @@ fn addi_result(
         "{kind:?} {lhs:#x} + {imm:#x} (sat {sat}) failed"
     );
 
-    Ok(regs.read(3))
+    Ok(regs.read_gpr(3))
 }
 
 #[test]

@@ -6,7 +6,7 @@ use isa::Instruction;
 use isa::binary::WIDTH;
 
 use crate::execute::{ExecuteError, RD, execute};
-use crate::regs::Regs;
+use crate::regs::{Regs, gpr_is_writable};
 
 #[cfg(test)]
 mod test;
@@ -116,16 +116,16 @@ impl Runner {
     }
 
     fn writeback(&self, instruction: &Instruction) -> Option<Writeback> {
-        let register = instruction.register_of(RD)?;
+        let register = instruction.gpr_of(RD)?;
 
-        // `r0` discards writes, so there is no write to record.
-        if register == 0 {
+        // A register that discards writes has no write to record.
+        if !gpr_is_writable(register) {
             return None;
         }
 
         Some(Writeback {
             register,
-            value: self.regs.read(register),
+            value: self.regs.read_gpr(register),
         })
     }
 }

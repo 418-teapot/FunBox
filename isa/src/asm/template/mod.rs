@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use crate::format::{FieldKind, FieldSpec};
 use crate::instruction::{Instruction, Value};
 use crate::spec::InstructionSpec;
-use crate::{REGISTER_COUNT, RoundingMode, Type};
+use crate::{GPR_COUNT, PREDICATE_TRUE, RoundingMode, Type};
 
 use super::cursor::Cursor;
 use super::error::SourceErrorKind;
@@ -296,9 +296,7 @@ fn push_literal(pieces: &mut Vec<Piece>, literal: &'static str) {
 
 fn push_run(pieces: &mut Vec<Piece>, text: &'static str, is_blank: bool) {
     if is_blank {
-        if pieces.last() != Some(&Piece::Blank) {
-            pieces.push(Piece::Blank);
-        }
+        pieces.push(Piece::Blank);
     } else {
         pieces.push(Piece::Literal(text));
     }
@@ -337,7 +335,8 @@ fn read_modifier(
         FieldKind::Type => read_type(cursor),
         FieldKind::Opcode
         | FieldKind::Reserved
-        | FieldKind::Register
+        | FieldKind::Gpr
+        | FieldKind::Predicate
         | FieldKind::Immediate => Err((
             cursor.pos(),
             SourceErrorKind::Expected("a modifier".to_owned()),
@@ -379,7 +378,8 @@ fn read_optional(cursor: &mut Cursor<'_>, field: &'static FieldSpec) -> Value {
         | FieldKind::Bool
         | FieldKind::Opcode
         | FieldKind::Reserved
-        | FieldKind::Register
+        | FieldKind::Gpr
+        | FieldKind::Predicate
         | FieldKind::Immediate => None,
     };
 
@@ -405,7 +405,8 @@ fn read_value(
     field: &'static FieldSpec,
 ) -> Result<Value, Mismatch> {
     match field.kind {
-        FieldKind::Register => read_register(cursor),
+        FieldKind::Gpr => read_gpr(cursor),
+        FieldKind::Predicate => read_predicate(cursor),
         FieldKind::Immediate => read_immediate(cursor),
         FieldKind::Type => read_type(cursor),
         FieldKind::Rounding => {
@@ -440,7 +441,7 @@ fn read_value(
     }
 }
 
-fn read_register(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
+fn read_gpr(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
     let start = cursor.pos();
     let token = cursor.take_while(is_operand_char);
     let digits = token.strip_prefix('r');
@@ -459,14 +460,49 @@ fn read_register(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
         ));
     };
 
-    if index >= REGISTER_COUNT {
+    if index >= GPR_COUNT {
         return Err((
             start,
             SourceErrorKind::RegisterOutOfRange(token.to_owned()),
         ));
     }
 
-    Ok(Value::Register(index))
+    Ok(Value::Gpr(index))
+}
+
+/// Reads a predicate operand: p0 to p6, or pt.
+fn read_predicate(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
+    let start = cursor.pos();
+    let token = cursor.take_while(is_operand_char);
+
+    if token == "pt" {
+        return Ok(Value::Predicate(PREDICATE_TRUE));
+    }
+
+    let index = token
+        .strip_prefix('p')
+        .filter(|digits| {
+            !digits.is_empty()
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .and_then(|digits| digits.parse::<usize>().ok());
+
+    let Some(index) = index else {
+        return Err((
+            start,
+            SourceErrorKind::InvalidRegister(token.to_owned()),
+        ));
+    };
+
+    // The numeric names end before `pt`, which carries the last code.
+    if index >= PREDICATE_TRUE {
+        return Err((
+            start,
+            SourceErrorKind::RegisterOutOfRange(token.to_owned()),
+        ));
+    }
+
+    Ok(Value::Predicate(index))
 }
 
 fn read_immediate(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
@@ -506,25 +542,18 @@ fn immediate(token: &str) -> Result<u32, SourceErrorKind> {
     }
 
     let magnitude = digits
-        .parse::<i128>()
+        .parse::<u32>()
         .map_err(|_| SourceErrorKind::ImmediateOutOfRange(token.to_owned()))?;
-    let value = if negative { -magnitude } else { magnitude };
-    let range = i128::from(i32::MIN)..=i128::from(u32::MAX);
 
-    if !range.contains(&value) {
+    if !negative {
+        return Ok(magnitude);
+    }
+
+    if magnitude > i32::MIN.unsigned_abs() {
         return Err(SourceErrorKind::ImmediateOutOfRange(token.to_owned()));
     }
 
-    if negative {
-        let magnitude = u32::try_from(-value).map_err(|_| {
-            SourceErrorKind::ImmediateOutOfRange(token.to_owned())
-        })?;
-
-        return Ok(0_u32.wrapping_sub(magnitude));
-    }
-
-    u32::try_from(value)
-        .map_err(|_| SourceErrorKind::ImmediateOutOfRange(token.to_owned()))
+    Ok(0_u32.wrapping_sub(magnitude))
 }
 
 fn write_modifier(text: &mut String, field: &FieldSpec, value: Value) {
@@ -550,8 +579,15 @@ fn write_operand(text: &mut String, value: Value) {
         Value::Rounding(mode) => text.push_str(mode.name()),
         Value::Flag(true) => text.push_str("true"),
         Value::Flag(false) => text.push_str("false"),
-        Value::Register(index) => {
+        Value::Gpr(index) => {
             text.push('r');
+            text.push_str(&index.to_string());
+        }
+        Value::Predicate(index) if index == PREDICATE_TRUE => {
+            text.push_str("pt");
+        }
+        Value::Predicate(index) => {
+            text.push('p');
             text.push_str(&index.to_string());
         }
         Value::Immediate(immediate) => {
@@ -573,3 +609,6 @@ const fn is_name_char(character: char) -> bool {
 const fn is_operand_char(character: char) -> bool {
     !matches!(character, ' ' | '\t' | ',')
 }
+
+#[cfg(test)]
+mod test;
