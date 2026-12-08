@@ -101,6 +101,7 @@ pub static PREDICATED: FormatSpec = FormatSpec {
             kind: FieldKind::Reserved,
         },
     ],
+    elements: &[],
 };
 
 /// The instruction the tests of the predicate operands assemble, whose format

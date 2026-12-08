@@ -3,7 +3,31 @@
 //! The module is compiled for the unit tests of this crate, and for the tests
 //! of a crate that depends on this one with the `test-utils` feature.
 
-use crate::{Instruction, RoundingMode, Type, Value};
+use crate::{
+    AccessWidth, AddressSpace, CachePolicy, Extension, Instruction,
+    RoundingMode, Type, Value,
+};
+
+/// The field values of a `load` instruction for [`load`].
+#[derive(Clone, Copy, Debug)]
+pub struct LoadFields {
+    /// The address space.
+    pub space: AddressSpace,
+    /// The access width.
+    pub width: AccessWidth,
+    /// The cache policy.
+    pub cache: CachePolicy,
+    /// The guard predicate index.
+    pub pred: usize,
+    /// The destination register index.
+    pub rd: usize,
+    /// The base register index.
+    pub base: usize,
+    /// The widening extension.
+    pub ext: Extension,
+    /// The signed byte offset.
+    pub offset: i32,
+}
 
 /// Builds the instruction the ISA calls `name` from its field values.
 ///
@@ -77,6 +101,29 @@ pub fn addi(
             ("rd", Value::Gpr(rd)),
             ("rs1", Value::Gpr(rs1)),
             ("imm", Value::Immediate(imm)),
+        ],
+    )
+}
+
+/// Builds a `load` instruction from `fields`.
+///
+/// # Errors
+///
+/// Returns the errors of [`build`].
+pub fn load(
+    fields: LoadFields,
+) -> Result<Instruction, Box<dyn std::error::Error>> {
+    build(
+        "load",
+        &[
+            ("space", Value::Space(fields.space)),
+            ("width", Value::Width(fields.width)),
+            ("cache", Value::Cache(fields.cache)),
+            ("pred", Value::Predicate(fields.pred)),
+            ("rd", Value::Gpr(fields.rd)),
+            ("base", Value::Gpr(fields.base)),
+            ("ext", Value::Extension(fields.ext)),
+            ("offset", Value::Offset(fields.offset)),
         ],
     )
 }

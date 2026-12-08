@@ -102,6 +102,7 @@ pub fn execute(
                 .immediate_of(IMM)
                 .ok_or(ExecuteError::MissingField(IMM))?,
         ),
+        Operation::Load => return Err(ExecuteError::MissingField(TYPE)),
     };
     let value = add(kind, rounding, lhs, rhs, sat)?;
 

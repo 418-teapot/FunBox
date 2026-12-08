@@ -2,8 +2,12 @@
 
 use std::fmt::Write as _;
 
-use crate::{FieldKind, FieldSpec, Instruction, InstructionSpec, Value};
-use crate::{GPR_COUNT, PREDICATE_TRUE, RoundingMode, Type};
+use crate::value::offset_bounds;
+use crate::{
+    AccessWidth, AddressSpace, CachePolicy, ElementKind, ElementSpec,
+    Extension, FieldKind, FieldSpec, GPR_COUNT, Instruction, InstructionSpec,
+    PREDICATE_TRUE, RoundingMode, Type, Value, WordBuilder,
+};
 
 use super::cursor::Cursor;
 use super::error::SourceErrorKind;
@@ -17,6 +21,13 @@ enum Piece {
     Blank,
     Name,
     Field(&'static FieldSpec),
+    Element(&'static ElementSpec),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Operand {
+    Field(&'static FieldSpec),
+    Element(&'static ElementSpec),
 }
 
 pub(super) type Mismatch = (usize, SourceErrorKind);
@@ -26,9 +37,11 @@ pub(super) type Mismatch = (usize, SourceErrorKind);
 pub(super) struct Template {
     spec: &'static InstructionSpec,
     pieces: Vec<Piece>,
+    name: usize,
     /// Index of the first [`Piece::Blank`]: the place the operands start at.
     split: usize,
-    operands: Vec<&'static FieldSpec>,
+    operands: Vec<Operand>,
+    lead: Option<&'static FieldSpec>,
 }
 
 impl Template {
@@ -43,29 +56,44 @@ impl Template {
     /// this shape.
     pub(super) fn new(spec: &'static InstructionSpec) -> Self {
         let pieces = split(spec);
-        let split = pieces
-            .iter()
-            .position(|piece| *piece == Piece::Blank)
-            .unwrap_or(pieces.len());
-        let mut fields: Vec<&'static FieldSpec> = Vec::new();
-        let mut operands: Vec<&'static FieldSpec> = Vec::new();
+        let (name, split) = halves(spec, &pieces);
+        let lead = lead_of(spec, &pieces[..name]);
+        let mut seen: Vec<&'static str> = Vec::new();
+        let mut operands: Vec<Operand> = Vec::new();
         let mut commas = 0;
 
         for (index, piece) in pieces.iter().enumerate() {
             match *piece {
                 Piece::Field(field) => {
-                    // Each field holds one value and must be set once.
                     assert!(
-                        !fields.contains(&field),
-                        "the template of {} assembles the field {:?} twice",
+                        !spec.format.elements.iter().any(|element| element
+                            .kind
+                            .fields()
+                            .iter()
+                            .any(|(label, _)| *label == field.name)),
+                        "the template of {} names the field {:?} apart from its \
+                         element",
                         spec.name,
                         field.name
                     );
-
-                    fields.push(field);
+                    assert_once(spec, &mut seen, field.name);
 
                     if index >= split {
-                        operands.push(field);
+                        operands.push(Operand::Field(field));
+                    }
+                }
+                Piece::Element(element) => {
+                    assert!(
+                        index > name,
+                        "the template of {} states the element {:?} before its \
+                         mnemonic",
+                        spec.name,
+                        element.label
+                    );
+                    check_element(spec, element, &mut seen);
+
+                    if index >= split {
+                        operands.push(Operand::Element(element));
                     }
                 }
                 Piece::Literal(literal) if index >= split => {
@@ -86,11 +114,31 @@ impl Template {
             spec.name
         );
 
+        for element in spec.format.elements {
+            assert!(
+                seen.contains(&element.label),
+                "the template of {} leaves the element {:?} out",
+                spec.name,
+                element.label
+            );
+        }
+
+        for field in spec.format.fields {
+            assert!(
+                !field.needs_value() || seen.contains(&field.name),
+                "the template of {} leaves the field {:?} out",
+                spec.name,
+                field.name
+            );
+        }
+
         Self {
             spec,
             pieces,
+            name,
             split,
             operands,
+            lead,
         }
     }
 
@@ -99,45 +147,46 @@ impl Template {
         self.spec
     }
 
-    /// Reads one instruction at `cursor`, which stands at its mnemonic.
-    pub(super) fn read(
+    pub(super) const fn has_lead(&self) -> bool {
+        self.lead.is_some()
+    }
+
+    pub(super) fn read_after_lead(
         &self,
         cursor: &mut Cursor<'_>,
+        lead_value: Option<Value>,
     ) -> Result<Instruction, Mismatch> {
-        let mut values = Vec::with_capacity(self.pieces.len());
+        let mut builder = self.spec.builder();
 
-        for piece in &self.pieces[..self.split] {
+        if let Some(field) = self.lead {
+            let value = lead_value.unwrap_or(Value::Predicate(PREDICATE_TRUE));
+            builder = set(builder, field.name, value)?;
+        }
+
+        for piece in &self.pieces[self.name..self.split] {
             match *piece {
                 Piece::Literal(literal) => read_literal(cursor, literal)?,
-                Piece::Blank => {}
+                Piece::Blank => cursor.skip_blanks(),
                 Piece::Name => read_literal(cursor, self.spec.name)?,
                 Piece::Field(field) => {
                     let value = read_modifier(cursor, field)?;
-                    values.push((field.name, value));
+                    builder = set(builder, field.name, value)?;
+                }
+                Piece::Element(element) => {
+                    builder =
+                        read_element(self.spec, cursor, element, builder)?;
                 }
             }
         }
 
-        self.read_operands(cursor, &mut values)?;
-
-        let mut builder = self.spec.builder();
-
-        for (label, value) in values {
-            let encoding = builder.set(label, value);
-            builder = encoding
-                .map_err(|error| (0, SourceErrorKind::Encoding(error)))?;
-        }
-
-        builder
-            .build()
-            .map_err(|error| (0, SourceErrorKind::Encoding(error)))
+        self.read_operands(cursor, builder)
     }
 
     fn read_operands(
         &self,
         cursor: &mut Cursor<'_>,
-        values: &mut Vec<(&'static str, Value)>,
-    ) -> Result<(), Mismatch> {
+        mut builder: WordBuilder,
+    ) -> Result<Instruction, Mismatch> {
         if let Some(character) = cursor.peek()
             && !character.is_whitespace()
         {
@@ -160,7 +209,7 @@ impl Template {
             ));
         }
 
-        for (index, field) in self.operands.iter().copied().enumerate() {
+        for (index, operand) in self.operands.iter().copied().enumerate() {
             cursor.skip_blanks();
 
             if index > 0 {
@@ -182,7 +231,14 @@ impl Template {
                 return Err((cursor.pos(), SourceErrorKind::MissingOperand));
             }
 
-            values.push((field.name, read_value(cursor, field)?));
+            builder = match operand {
+                Operand::Field(field) => {
+                    set(builder, field.name, read_value(cursor, field)?)?
+                }
+                Operand::Element(element) => {
+                    read_element(self.spec, cursor, element, builder)?
+                }
+            };
         }
 
         cursor.skip_blanks();
@@ -197,14 +253,23 @@ impl Template {
             ));
         }
 
-        Ok(())
+        builder
+            .build()
+            .map_err(|error| (0, SourceErrorKind::Encoding(error)))
     }
 
     /// Writes the canonical text of `instruction`.
     pub(super) fn write(&self, instruction: &Instruction) -> String {
         let mut text = String::new();
+        let from = self.lead.map_or(0, |field| {
+            if states_predicate(instruction, field) {
+                0
+            } else {
+                self.name
+            }
+        });
 
-        for (index, piece) in self.pieces.iter().enumerate() {
+        for (index, piece) in self.pieces.iter().enumerate().skip(from) {
             match *piece {
                 Piece::Literal(literal) => text.push_str(literal),
                 Piece::Blank => text.push(' '),
@@ -220,11 +285,123 @@ impl Template {
                         write_operand(&mut text, value);
                     }
                 }
+                Piece::Element(element) => {
+                    write_element(&mut text, element, instruction);
+                }
             }
         }
 
         text
     }
+}
+
+pub(super) fn read_leading_predicate(
+    cursor: &mut Cursor<'_>,
+) -> Result<Value, Mismatch> {
+    read_predicate_in(cursor, |character| !character.is_whitespace())
+}
+
+fn halves(spec: &'static InstructionSpec, pieces: &[Piece]) -> (usize, usize) {
+    let name = pieces
+        .iter()
+        .position(|piece| *piece == Piece::Name)
+        .unwrap_or(pieces.len());
+
+    assert!(
+        name < pieces.len(),
+        "the template of {} states no mnemonic",
+        spec.name
+    );
+
+    let split = pieces[name..]
+        .iter()
+        .position(|piece| *piece == Piece::Blank)
+        .map_or(pieces.len(), |offset| name + offset);
+
+    (name, split)
+}
+
+fn lead_of(
+    spec: &'static InstructionSpec,
+    prefix: &[Piece],
+) -> Option<&'static FieldSpec> {
+    if prefix.is_empty() {
+        return None;
+    }
+
+    let lead = match prefix {
+        [Piece::Literal("@"), Piece::Field(field), Piece::Blank]
+            if field.kind == FieldKind::Predicate =>
+        {
+            Some(*field)
+        }
+        _ => None,
+    };
+
+    assert!(
+        lead.is_some(),
+        "the template of {} has an invalid prefix before {{name}}",
+        spec.name
+    );
+
+    lead
+}
+
+fn states_predicate(instruction: &Instruction, field: &FieldSpec) -> bool {
+    match instruction.value(field.name) {
+        Some(Value::Predicate(index)) => index != PREDICATE_TRUE,
+        _ => false,
+    }
+}
+
+fn check_element(
+    spec: &'static InstructionSpec,
+    element: &'static ElementSpec,
+    seen: &mut Vec<&'static str>,
+) {
+    assert_once(spec, seen, element.label);
+
+    for (label, expected_kind) in element.kind.fields() {
+        assert!(
+            spec.field(label).is_some(),
+            "the element {:?} of {} names the unknown field {label:?}",
+            element.label,
+            spec.name
+        );
+        if let Some(field) = spec.field(label) {
+            assert!(
+                field.kind == expected_kind,
+                "the element {:?} of {} expects {label:?} to carry \
+                 {expected_kind:?}, not {:?}",
+                element.label,
+                spec.name,
+                field.kind
+            );
+            if expected_kind == FieldKind::Offset {
+                assert!(
+                    offset_bounds(field.width()).is_some(),
+                    "the offset field {label:?} of {} is {} bits wide",
+                    spec.name,
+                    field.width()
+                );
+            }
+        }
+        assert_once(spec, seen, label);
+    }
+}
+
+fn assert_once(
+    spec: &'static InstructionSpec,
+    seen: &mut Vec<&'static str>,
+    label: &'static str,
+) {
+    assert!(
+        !seen.contains(&label),
+        "the template of {} fills in {label:?} twice",
+        spec.name
+    );
+
+    seen.push(label);
 }
 
 fn split(spec: &'static InstructionSpec) -> Vec<Piece> {
@@ -253,6 +430,15 @@ fn split(spec: &'static InstructionSpec) -> Vec<Piece> {
 }
 
 fn placeholder(spec: &'static InstructionSpec, label: &'static str) -> Piece {
+    if let Some(element) = spec
+        .format
+        .elements
+        .iter()
+        .find(|element| element.label == label)
+    {
+        return Piece::Element(element);
+    }
+
     let Some(field) = spec.field(label) else {
         assert!(
             label == NAME,
@@ -328,15 +514,20 @@ fn read_modifier(
     field: &'static FieldSpec,
 ) -> Result<Value, Mismatch> {
     match field.kind {
+        FieldKind::Predicate => read_predicate(cursor),
+        FieldKind::Space => read_space(cursor),
+        FieldKind::Cache => Ok(read_cache(cursor)),
+        FieldKind::Type => read_type(cursor),
         FieldKind::Rounding | FieldKind::Bool => {
             Ok(read_optional(cursor, field))
         }
-        FieldKind::Type => read_type(cursor),
         FieldKind::Opcode
         | FieldKind::Reserved
         | FieldKind::Gpr
-        | FieldKind::Predicate
-        | FieldKind::Immediate => Err((
+        | FieldKind::Immediate
+        | FieldKind::Width
+        | FieldKind::Extension
+        | FieldKind::Offset => Err((
             cursor.pos(),
             SourceErrorKind::Expected("a modifier".to_owned()),
         )),
@@ -359,6 +550,39 @@ fn read_type(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
         .ok_or_else(|| (start, SourceErrorKind::UnknownType(name.to_owned())))
 }
 
+fn read_space(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
+    let start = cursor.pos();
+    let name = cursor.take_while(is_name_char);
+
+    if name.is_empty() {
+        return Err((
+            start,
+            SourceErrorKind::Expected("an address space".to_owned()),
+        ));
+    }
+
+    AddressSpace::from_name(name)
+        .map(Value::Space)
+        .ok_or_else(|| (start, SourceErrorKind::UnknownSpace(name.to_owned())))
+}
+
+fn read_cache(cursor: &mut Cursor<'_>) -> Value {
+    let mut probe = cursor.clone();
+
+    if !probe.eat(".") {
+        return Value::Cache(CachePolicy::Ca);
+    }
+
+    let name = probe.take_while(is_name_char);
+    let Some(policy) = CachePolicy::from_name(name) else {
+        return Value::Cache(CachePolicy::Ca);
+    };
+
+    *cursor = probe;
+
+    Value::Cache(policy)
+}
+
 fn read_optional(cursor: &mut Cursor<'_>, field: &'static FieldSpec) -> Value {
     let mut probe = cursor.clone();
 
@@ -379,7 +603,12 @@ fn read_optional(cursor: &mut Cursor<'_>, field: &'static FieldSpec) -> Value {
         | FieldKind::Reserved
         | FieldKind::Gpr
         | FieldKind::Predicate
-        | FieldKind::Immediate => None,
+        | FieldKind::Immediate
+        | FieldKind::Space
+        | FieldKind::Width
+        | FieldKind::Cache
+        | FieldKind::Extension
+        | FieldKind::Offset => None,
     };
 
     let Some(value) = value else {
@@ -404,7 +633,7 @@ fn read_value(
     field: &'static FieldSpec,
 ) -> Result<Value, Mismatch> {
     match field.kind {
-        FieldKind::Gpr => read_gpr(cursor),
+        FieldKind::Gpr => read_gpr(cursor).map(Value::Gpr),
         FieldKind::Predicate => read_predicate(cursor),
         FieldKind::Immediate => read_immediate(cursor),
         FieldKind::Type => read_type(cursor),
@@ -433,16 +662,29 @@ fn read_value(
                 )),
             }
         }
-        FieldKind::Opcode | FieldKind::Reserved => Err((
+        FieldKind::Opcode
+        | FieldKind::Reserved
+        | FieldKind::Space
+        | FieldKind::Cache
+        | FieldKind::Width
+        | FieldKind::Extension
+        | FieldKind::Offset => Err((
             cursor.pos(),
             SourceErrorKind::Expected("an operand".to_owned()),
         )),
     }
 }
 
-fn read_gpr(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
+fn read_gpr(cursor: &mut Cursor<'_>) -> Result<usize, Mismatch> {
+    read_gpr_in(cursor, is_operand_char)
+}
+
+fn read_gpr_in(
+    cursor: &mut Cursor<'_>,
+    accept: impl Fn(char) -> bool,
+) -> Result<usize, Mismatch> {
     let start = cursor.pos();
-    let token = cursor.take_while(is_operand_char);
+    let token = cursor.take_while(accept);
     let digits = token.strip_prefix('r');
 
     let index = digits
@@ -466,13 +708,20 @@ fn read_gpr(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
         ));
     }
 
-    Ok(Value::Gpr(index))
+    Ok(index)
 }
 
 /// Reads a predicate operand: p0 to p6, or pt.
 fn read_predicate(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
+    read_predicate_in(cursor, is_operand_char)
+}
+
+fn read_predicate_in(
+    cursor: &mut Cursor<'_>,
+    accept: impl Fn(char) -> bool,
+) -> Result<Value, Mismatch> {
     let start = cursor.pos();
-    let token = cursor.take_while(is_operand_char);
+    let token = cursor.take_while(accept);
 
     if token == "pt" {
         return Ok(Value::Predicate(PREDICATE_TRUE));
@@ -555,9 +804,209 @@ fn immediate(token: &str) -> Result<u32, SourceErrorKind> {
     Ok(0_u32.wrapping_sub(magnitude))
 }
 
+fn read_element(
+    spec: &'static InstructionSpec,
+    cursor: &mut Cursor<'_>,
+    element: &'static ElementSpec,
+    builder: WordBuilder,
+) -> Result<WordBuilder, Mismatch> {
+    match element.kind {
+        ElementKind::AccessType { width, extension } => {
+            let (width_val, ext_val) = read_access_type(cursor)?;
+
+            set(
+                set(builder, width, Value::Width(width_val))?,
+                extension,
+                Value::Extension(ext_val),
+            )
+        }
+        ElementKind::Address { base, offset } => {
+            let bits = spec.field(offset).map_or(0, FieldSpec::width);
+            let (base_val, offset_val) = read_address(cursor, bits)?;
+
+            set(
+                set(builder, base, Value::Gpr(base_val))?,
+                offset,
+                Value::Offset(offset_val),
+            )
+        }
+    }
+}
+
+fn read_access_type(
+    cursor: &mut Cursor<'_>,
+) -> Result<(AccessWidth, Extension), Mismatch> {
+    let start = cursor.pos();
+    let name = cursor.take_while(is_name_char);
+
+    if name.is_empty() {
+        return Err((
+            start,
+            SourceErrorKind::Expected("a type name".to_owned()),
+        ));
+    }
+
+    access_type(name).map_err(|kind| (start, kind))
+}
+
+fn access_type(
+    name: &str,
+) -> Result<(AccessWidth, Extension), SourceErrorKind> {
+    let Some(kind) = Type::from_name(name) else {
+        return Err(SourceErrorKind::UnknownType(name.to_owned()));
+    };
+    let Some(width) = AccessWidth::from_bits(kind.width()) else {
+        return Err(SourceErrorKind::UnsupportedType(name.to_owned()));
+    };
+    let extension = if kind.signedness() == Some(true) {
+        Extension::Sign
+    } else {
+        Extension::Zero
+    };
+
+    Ok((width, extension))
+}
+
+fn read_address(
+    cursor: &mut Cursor<'_>,
+    bits: u32,
+) -> Result<(usize, i32), Mismatch> {
+    let start = cursor.pos();
+
+    if !cursor.eat("[") {
+        return Err((start, SourceErrorKind::Expected("\"[\"".to_owned())));
+    }
+
+    let base = read_gpr_in(cursor, is_address_char)?;
+    let offset = read_offset(cursor, bits)?;
+
+    Ok((base, offset))
+}
+
+fn read_offset(cursor: &mut Cursor<'_>, bits: u32) -> Result<i32, Mismatch> {
+    let start = cursor.pos();
+
+    if cursor.eat("]") {
+        return Ok(0);
+    }
+
+    let sign = match cursor.peek() {
+        Some(sign @ ('+' | '-')) => {
+            cursor.bump();
+
+            sign
+        }
+        _ => {
+            return Err((
+                start,
+                SourceErrorKind::Expected("\"+\", \"-\" or \"]\"".to_owned()),
+            ));
+        }
+    };
+
+    let token = cursor.take_while(is_offset_char);
+
+    if token.is_empty() {
+        return Err((
+            cursor.pos(),
+            SourceErrorKind::Expected("an offset".to_owned()),
+        ));
+    }
+
+    let offset =
+        offset_value(token, sign, bits).map_err(|kind| (start, kind))?;
+
+    if !cursor.eat("]") {
+        return Err((
+            cursor.pos(),
+            SourceErrorKind::Expected("\"]\"".to_owned()),
+        ));
+    }
+
+    Ok(offset)
+}
+
+fn offset_value(
+    token: &str,
+    sign: char,
+    bits: u32,
+) -> Result<i32, SourceErrorKind> {
+    let invalid = || SourceErrorKind::InvalidOffset(format!("{sign}{token}"));
+    let Some((min, max)) = offset_bounds(bits) else {
+        return Err(invalid());
+    };
+    let out_of_range = || SourceErrorKind::OffsetOutOfRange {
+        text: format!("{sign}{token}"),
+        min,
+        max,
+    };
+
+    let magnitude = if let Some(digits) = token.strip_prefix("0x") {
+        let hexadecimal = !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+
+        if !hexadecimal {
+            return Err(invalid());
+        }
+
+        u64::from_str_radix(digits, 16).map_err(|_| out_of_range())?
+    } else {
+        let decimal = !token.is_empty()
+            && token.bytes().all(|byte| byte.is_ascii_digit());
+
+        if !decimal {
+            return Err(invalid());
+        }
+
+        token.parse::<u64>().map_err(|_| out_of_range())?
+    };
+
+    if sign == '-' {
+        if magnitude > u64::from(min.unsigned_abs()) {
+            return Err(out_of_range());
+        }
+
+        if magnitude == u64::from(i32::MIN.unsigned_abs()) {
+            return Ok(i32::MIN);
+        }
+
+        let positive = i32::try_from(magnitude).map_err(|_| out_of_range())?;
+
+        return Ok(-positive);
+    }
+
+    let value = i32::try_from(magnitude).map_err(|_| out_of_range())?;
+
+    if value > max {
+        return Err(out_of_range());
+    }
+
+    Ok(value)
+}
+
+fn set(
+    builder: WordBuilder,
+    name: &str,
+    value: Value,
+) -> Result<WordBuilder, Mismatch> {
+    builder
+        .set(name, value)
+        .map_err(|error| (0, SourceErrorKind::Encoding(error)))
+}
+
 fn write_modifier(text: &mut String, field: &FieldSpec, value: Value) {
     match (field.kind, value) {
         (FieldKind::Type, Value::Type(kind)) => text.push_str(kind.name()),
+        (FieldKind::Space, Value::Space(space)) => text.push_str(space.name()),
+        (FieldKind::Predicate, Value::Predicate(index)) => {
+            write_predicate(text, index);
+        }
+        (FieldKind::Cache, Value::Cache(policy))
+            if policy != CachePolicy::Ca =>
+        {
+            text.push('.');
+            text.push_str(policy.name());
+        }
         (FieldKind::Rounding, Value::Rounding(mode))
             if mode != RoundingMode::None =>
         {
@@ -572,6 +1021,51 @@ fn write_modifier(text: &mut String, field: &FieldSpec, value: Value) {
     }
 }
 
+fn write_element(
+    text: &mut String,
+    element: &ElementSpec,
+    instruction: &Instruction,
+) {
+    match element.kind {
+        ElementKind::AccessType { width, extension } => {
+            let (Some(width), Some(extension)) = (
+                instruction.width_of(width),
+                instruction.extension_of(extension),
+            ) else {
+                return;
+            };
+
+            text.push(if extension == Extension::Sign {
+                'i'
+            } else {
+                'u'
+            });
+            let _ = write!(text, "{}", width.bits());
+        }
+        ElementKind::Address { base, offset } => {
+            let (Some(base), Some(offset)) =
+                (instruction.gpr_of(base), instruction.offset_of(offset))
+            else {
+                return;
+            };
+
+            let _ = write!(text, "[r{base}");
+
+            match offset.signum() {
+                0 => {}
+                1 => {
+                    let _ = write!(text, "+{offset}");
+                }
+                _ => {
+                    let _ = write!(text, "-{}", offset.unsigned_abs());
+                }
+            }
+
+            text.push(']');
+        }
+    }
+}
+
 fn write_operand(text: &mut String, value: Value) {
     match value {
         Value::Type(kind) => text.push_str(kind.name()),
@@ -582,23 +1076,31 @@ fn write_operand(text: &mut String, value: Value) {
             text.push('r');
             text.push_str(&index.to_string());
         }
-        Value::Predicate(index) if index == PREDICATE_TRUE => {
-            text.push_str("pt");
-        }
-        Value::Predicate(index) => {
-            text.push('p');
-            text.push_str(&index.to_string());
-        }
+        Value::Predicate(index) => write_predicate(text, index),
         Value::Immediate(immediate) => {
             let _ = write!(text, "0x{immediate:08x}");
         }
+        Value::Offset(_)
+        | Value::Space(_)
+        | Value::Width(_)
+        | Value::Cache(_)
+        | Value::Extension(_) => {}
+    }
+}
+
+fn write_predicate(text: &mut String, index: usize) {
+    if index == PREDICATE_TRUE {
+        text.push_str("pt");
+    } else {
+        text.push('p');
+        let _ = write!(text, "{index}");
     }
 }
 
 /// The text from `cursor` to the end of the line, with trailing blanks
 /// removed and a leading comma kept.
 fn trailing_text<'a>(cursor: &Cursor<'a>) -> &'a str {
-    cursor.rest().trim_end()
+    cursor.rest().trim_end_matches([' ', '\t'])
 }
 
 const fn is_name_char(character: char) -> bool {
@@ -607,4 +1109,12 @@ const fn is_name_char(character: char) -> bool {
 
 const fn is_operand_char(character: char) -> bool {
     !matches!(character, ' ' | '\t' | ',')
+}
+
+const fn is_address_char(character: char) -> bool {
+    !matches!(character, ' ' | '\t' | ',' | '[' | ']' | '+' | '-')
+}
+
+const fn is_offset_char(character: char) -> bool {
+    character.is_ascii_alphanumeric()
 }

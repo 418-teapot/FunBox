@@ -1,13 +1,15 @@
 mod format;
+mod load;
 mod spec;
 
 use super::format::width_mask;
 use crate::test::{PREDICATED_OP, TestResult, spec};
-use crate::test_utils::{add, addi};
+use crate::test_utils::{LoadFields, add, addi, load};
 use crate::{
-    Error, FieldKind, FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS,
-    Instruction, InstructionSpec, Operation, PREDICATE_COUNT, PREDICATE_TRUE,
-    RoundingMode, Type, Value, decode,
+    AccessWidth, AddressSpace, CachePolicy, Error, Extension, FieldKind,
+    FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS, Instruction,
+    InstructionSpec, Operation, PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode,
+    Type, Value, decode,
 };
 
 fn set_field(word: u64, field: &FieldSpec, value: u64) -> u64 {
@@ -48,7 +50,7 @@ fn assert_round_trip(
     Ok(())
 }
 
-/// The unmapped code of a `Type` or `Rounding` field.
+/// The first unmapped code of a field whose kind defines a discrete vocabulary.
 fn unmapped_code(field: &FieldSpec) -> Option<u64> {
     let mut codes = 0..=width_mask(field.width());
 
@@ -57,12 +59,25 @@ fn unmapped_code(field: &FieldSpec) -> Option<u64> {
         FieldKind::Rounding => {
             codes.find(|code| RoundingMode::from_code(*code).is_none())
         }
+        FieldKind::Space => {
+            codes.find(|code| AddressSpace::from_code(*code).is_none())
+        }
+        FieldKind::Width => {
+            codes.find(|code| AccessWidth::from_code(*code).is_none())
+        }
+        FieldKind::Cache => {
+            codes.find(|code| CachePolicy::from_code(*code).is_none())
+        }
+        FieldKind::Extension => {
+            codes.find(|code| Extension::from_code(*code).is_none())
+        }
         FieldKind::Opcode
         | FieldKind::Bool
         | FieldKind::Reserved
         | FieldKind::Gpr
         | FieldKind::Predicate
-        | FieldKind::Immediate => None,
+        | FieldKind::Immediate
+        | FieldKind::Offset => None,
     }
 }
 
@@ -168,6 +183,16 @@ fn unmapped_field_values_do_not_decode() -> TestResult {
     let samples = [
         add(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
         addi(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
+        load(LoadFields {
+            space: AddressSpace::Global,
+            width: AccessWidth::W32,
+            cache: CachePolicy::Ca,
+            pred: PREDICATE_TRUE,
+            rd: 1,
+            base: 2,
+            ext: Extension::Sign,
+            offset: 4,
+        })?,
     ];
 
     for instruction in samples {
@@ -216,6 +241,16 @@ fn reserved_bits_carry_no_identity() -> TestResult {
         add(Type::F32, RoundingMode::Rne, true, 5, 6, 7)?,
         addi(Type::I8, RoundingMode::None, false, 1, 2, 3)?,
         addi(Type::U64, RoundingMode::Rtz, true, 5, 6, 0xdead_beef)?,
+        load(LoadFields {
+            space: AddressSpace::Param,
+            width: AccessWidth::W64,
+            cache: CachePolicy::Cv,
+            pred: PREDICATE_TRUE,
+            rd: 63,
+            base: 62,
+            ext: Extension::Sign,
+            offset: -1,
+        })?,
     ];
 
     for instruction in samples {
@@ -343,6 +378,7 @@ static NARROW: FormatSpec = FormatSpec {
             kind: FieldKind::Immediate,
         },
     ],
+    elements: &[],
 };
 
 /// The instruction the width test builds in [`NARROW`].

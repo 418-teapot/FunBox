@@ -20,7 +20,9 @@ mod test;
 pub mod test_utils;
 
 pub use self::instruction::error::Error;
-pub use self::instruction::format::{FieldKind, FieldSpec, FormatSpec};
+pub use self::instruction::format::{
+    ElementKind, ElementSpec, FieldKind, FieldSpec, FormatSpec,
+};
 pub use self::instruction::spec::{
     INSTRUCTIONS, InstructionSpec, Operation, find,
 };
@@ -28,4 +30,7 @@ pub use self::instruction::{Instruction, WordBuilder, decode};
 pub use self::registers::{
     GPR_COUNT, GPR_ZERO, PC_BITS, PC_RESET, PREDICATE_COUNT, PREDICATE_TRUE,
 };
-pub use self::value::{RoundingMode, Type, Value};
+pub use self::value::{
+    AccessWidth, AddressSpace, CachePolicy, Extension, RoundingMode, Type,
+    Value,
+};

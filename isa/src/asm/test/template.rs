@@ -9,7 +9,7 @@ fn read(source: &str) -> Result<Instruction, Mismatch> {
     let mut cursor = Cursor::new(source);
 
     cursor.skip_blanks();
-    template.read(&mut cursor)
+    template.read_after_lead(&mut cursor, None)
 }
 
 fn assembled(source: &str) -> Result<Instruction, Box<dyn std::error::Error>> {

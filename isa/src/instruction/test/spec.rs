@@ -77,6 +77,7 @@ fn every_instruction_binds_one_opcode_and_stands_alone() -> TestResult {
 fn the_instructions_match_the_documented_layout() -> TestResult {
     let add = spec("add")?;
     let addi = spec("addi")?;
+    let load = spec("load")?;
 
     assert_layout(
         add.name,
@@ -107,9 +108,23 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
             ("imm", u32::BITS, FieldKind::Immediate),
         ],
     );
+    assert_layout(
+        load.name,
+        load.format.fields,
+        &[
+            ("opcode", 9, FieldKind::Opcode),
+            ("space", 3, FieldKind::Space),
+            ("width", 2, FieldKind::Width),
+            ("cache", 3, FieldKind::Cache),
+            ("pred", 3, FieldKind::Predicate),
+            ("rd", GPR_WIDTH, FieldKind::Gpr),
+            ("base", GPR_WIDTH, FieldKind::Gpr),
+            ("reserved", 7, FieldKind::Reserved),
+            ("ext", 1, FieldKind::Extension),
+            ("offset", 24, FieldKind::Offset),
+        ],
+    );
 
-    // The opcode slot is the only fixed field, so the mask covers it and the
-    // pattern carries the opcode each instruction binds.
     assert_eq!(
         (add.mask(), add.pattern()),
         (0xff80_0000_0000_0000, 0x0080_0000_0000_0000)
@@ -117,6 +132,10 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
     assert_eq!(
         (addi.mask(), addi.pattern()),
         (0xff80_0000_0000_0000, 0x0100_0000_0000_0000)
+    );
+    assert_eq!(
+        (load.mask(), load.pattern()),
+        (0xff80_0000_0000_0000, 0x0180_0000_0000_0000)
     );
 
     Ok(())
@@ -126,5 +145,9 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
 fn the_isa_holds_the_documented_instructions() {
     let names: Vec<&str> = INSTRUCTIONS.iter().map(|spec| spec.name).collect();
 
-    assert_eq!(names, ["add", "addi"], "the instructions of the ISA");
+    assert_eq!(
+        names,
+        ["add", "addi", "load"],
+        "the instructions of the ISA"
+    );
 }

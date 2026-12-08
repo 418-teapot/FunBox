@@ -5,9 +5,9 @@
 pub enum FieldKind {
     /// The bits that identify the instruction.
     Opcode,
-    /// An operand type, coded by [`Type::code`](crate::Type::code).
+    /// An operand type.
     Type,
-    /// A rounding mode, coded by [`RoundingMode::code`](crate::RoundingMode::code).
+    /// A rounding mode.
     Rounding,
     /// A one-bit flag.
     Bool,
@@ -19,6 +19,16 @@ pub enum FieldKind {
     Predicate,
     /// An immediate value.
     Immediate,
+    /// An address space.
+    Space,
+    /// An access width.
+    Width,
+    /// A cache policy.
+    Cache,
+    /// A widening extension.
+    Extension,
+    /// A signed byte offset.
+    Offset,
 }
 
 /// One field of an instruction format.
@@ -65,6 +75,11 @@ impl FieldSpec {
                 | FieldKind::Gpr
                 | FieldKind::Predicate
                 | FieldKind::Immediate
+                | FieldKind::Space
+                | FieldKind::Width
+                | FieldKind::Cache
+                | FieldKind::Extension
+                | FieldKind::Offset
         )
     }
 }
@@ -74,13 +89,59 @@ impl FieldSpec {
 pub struct FormatSpec {
     /// The assembly template of the format, which the tools fill in.
     ///
-    /// `{name}` stands for the mnemonic of the instruction, and each other
-    /// placeholder for a field that carries an operand. A blank separates the
-    /// mnemonic from the operands, which commas separate, and a run of blanks
-    /// counts as one space.
+    /// `{name}` stands for the mnemonic of the instruction, each other
+    /// placeholder for a field or an [`ElementSpec`] of
+    /// [`elements`](Self::elements). A blank separates the mnemonic from the
+    /// operands, which commas separate, and a run of blanks counts as one
+    /// space.
     pub assembly: &'static str,
     /// The fields of the format, by decreasing significance.
     pub fields: &'static [FieldSpec],
+    /// The elements of the format.
+    pub elements: &'static [ElementSpec],
+}
+
+/// How an [`ElementSpec`] states the fields it fills in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ElementKind {
+    /// The type of a memory access.
+    AccessType {
+        /// The field that carries the access width.
+        width: &'static str,
+        /// The field that carries the widening extension.
+        extension: &'static str,
+    },
+    /// A memory address.
+    Address {
+        /// The field that carries the base register.
+        base: &'static str,
+        /// The field that carries the signed byte offset.
+        offset: &'static str,
+    },
+}
+
+impl ElementKind {
+    /// The fields this element fills in, paired with the [`FieldKind`] of each.
+    #[must_use]
+    pub const fn fields(self) -> [(&'static str, FieldKind); 2] {
+        match self {
+            Self::AccessType { width, extension } => {
+                [(width, FieldKind::Width), (extension, FieldKind::Extension)]
+            }
+            Self::Address { base, offset } => {
+                [(base, FieldKind::Gpr), (offset, FieldKind::Offset)]
+            }
+        }
+    }
+}
+
+/// One syntactic element of an assembly template backed by multiple fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ElementSpec {
+    /// The name the assembly template uses for the element.
+    pub label: &'static str,
+    /// How the text of the element states its fields.
+    pub kind: ElementKind,
 }
 
 /// Mask of the low `width` bits of a word.

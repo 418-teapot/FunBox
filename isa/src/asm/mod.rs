@@ -10,7 +10,7 @@ mod test;
 use crate::{Instruction, InstructionSpec};
 
 use self::cursor::Cursor;
-use self::template::Template;
+use self::template::{Template, read_leading_predicate};
 
 pub use self::error::{SourceError, SourceErrorKind};
 
@@ -38,40 +38,67 @@ pub fn assemble(source: &str) -> Result<Vec<Instruction>, SourceError> {
         let mut cursor = Cursor::new(text);
         cursor.skip_blanks();
 
-        let start = cursor.pos();
-        let mut probe = cursor.clone();
-        let name = probe.take_while(is_name_char);
+        let lead = if cursor.peek() == Some('@') {
+            let at = cursor.pos();
+            cursor.bump();
 
-        if name.is_empty() {
+            let value = read_leading_predicate(&mut cursor).map_err(
+                |(pos, kind)| SourceError::new(number, text, pos, kind),
+            )?;
+            cursor.skip_blanks();
+
+            Some((at, value))
+        } else {
+            None
+        };
+
+        let template = find_template(&templates, &cursor)
+            .map_err(|(pos, kind)| SourceError::new(number, text, pos, kind))?;
+
+        if let Some((at, _)) = lead
+            && !template.has_lead()
+        {
             return Err(SourceError::new(
                 number,
                 text,
-                start,
-                SourceErrorKind::Expected("an instruction name".to_owned()),
+                at,
+                SourceErrorKind::UnexpectedPredicate(
+                    template.spec().name.to_owned(),
+                ),
             ));
         }
 
-        let template = templates
-            .iter()
-            .find(|template| template.spec().name == name)
-            .ok_or_else(|| {
-                SourceError::new(
-                    number,
-                    text,
-                    start,
-                    SourceErrorKind::UnknownInstruction(name.to_owned()),
-                )
-            })?;
-
-        let instruction =
-            template.read(&mut cursor).map_err(|(position, kind)| {
-                SourceError::new(number, text, position, kind)
-            })?;
+        let instruction = template
+            .read_after_lead(&mut cursor, lead.map(|(_, value)| value))
+            .map_err(|(pos, kind)| SourceError::new(number, text, pos, kind))?;
 
         instructions.push(instruction);
     }
 
     Ok(instructions)
+}
+
+fn find_template<'a>(
+    templates: &'a [Template],
+    cursor: &Cursor<'_>,
+) -> Result<&'a Template, (usize, SourceErrorKind)> {
+    let start = cursor.pos();
+    let mut probe = cursor.clone();
+    let name = probe.take_while(is_name_char);
+
+    if name.is_empty() {
+        return Err((
+            start,
+            SourceErrorKind::Expected("an instruction name".to_owned()),
+        ));
+    }
+
+    templates
+        .iter()
+        .find(|template| template.spec().name == name)
+        .ok_or_else(|| {
+            (start, SourceErrorKind::UnknownInstruction(name.to_owned()))
+        })
 }
 
 /// The canonical text of `instruction`, which [`assemble`] reads back. An

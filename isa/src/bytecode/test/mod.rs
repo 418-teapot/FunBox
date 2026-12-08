@@ -7,7 +7,8 @@ use crate::{RoundingMode, Type};
 fn the_binary_form_holds_the_words_least_significant_byte_first() -> TestResult
 {
     let instructions = crate::asm::assemble(
-        "add.gpr.u64 r1, r2, r3\naddi.gpr.u64 r1, r2, 0xdeadbeef",
+        "add.gpr.u64 r1, r2, r3\naddi.gpr.u64 r1, r2, 0xdeadbeef\n\
+         @p0 load.gpr.global.i32.ca r1, [r2+4]",
     )?;
     let bytes = bytecode::encode(&instructions);
 
@@ -15,7 +16,8 @@ fn the_binary_form_holds_the_words_least_significant_byte_first() -> TestResult
         bytes,
         [
             0x00, 0x00, 0x00, 0x0c, 0x42, 0x00, 0x80, 0x00, 0xef, 0xbe, 0xad,
-            0xde, 0x42, 0x00, 0x00, 0x01,
+            0xde, 0x42, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00, 0x01, 0x42, 0x00,
+            0x98, 0x01,
         ]
     );
     assert_eq!(bytecode::decode(&bytes)?, instructions);

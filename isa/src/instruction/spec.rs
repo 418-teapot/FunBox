@@ -1,7 +1,9 @@
 //! The instructions of the core and their static definitions.
 
 use super::WordBuilder;
-use super::format::{FieldKind, FieldSpec, FormatSpec};
+use super::format::{
+    ElementKind, ElementSpec, FieldKind, FieldSpec, FormatSpec,
+};
 
 /// The operation an instruction performs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -10,6 +12,8 @@ pub enum Operation {
     Add,
     /// Add a typed register operand and an immediate.
     Addi,
+    /// Load from memory.
+    Load,
 }
 
 /// The static definition of one instruction.
@@ -104,6 +108,7 @@ static FORMAT_RR: FormatSpec = FormatSpec {
         field("rs2", 31, 26, FieldKind::Gpr),
         field("reserved1", 25, 0, FieldKind::Reserved),
     ],
+    elements: &[],
 };
 
 /// The register-immediate format: `rd` receives the sum of `rs1` and `imm`.
@@ -118,6 +123,40 @@ static FORMAT_RI: FormatSpec = FormatSpec {
         field("rd", 43, 38, FieldKind::Gpr),
         field("rs1", 37, 32, FieldKind::Gpr),
         field("imm", 31, 0, FieldKind::Immediate),
+    ],
+    elements: &[],
+};
+
+/// The load format: `rd` receives memory at `base + offset` in `space`.
+static FORMAT_LOAD: FormatSpec = FormatSpec {
+    assembly: "@{pred} {name}.gpr.{space}.{access_type}{cache} {rd}, {address}",
+    fields: &[
+        field("opcode", 63, 55, FieldKind::Opcode),
+        field("space", 54, 52, FieldKind::Space),
+        field("width", 51, 50, FieldKind::Width),
+        field("cache", 49, 47, FieldKind::Cache),
+        field("pred", 46, 44, FieldKind::Predicate),
+        field("rd", 43, 38, FieldKind::Gpr),
+        field("base", 37, 32, FieldKind::Gpr),
+        field("reserved", 31, 25, FieldKind::Reserved),
+        field("ext", 24, 24, FieldKind::Extension),
+        field("offset", 23, 0, FieldKind::Offset),
+    ],
+    elements: &[
+        ElementSpec {
+            label: "access_type",
+            kind: ElementKind::AccessType {
+                width: "width",
+                extension: "ext",
+            },
+        },
+        ElementSpec {
+            label: "address",
+            kind: ElementKind::Address {
+                base: "base",
+                offset: "offset",
+            },
+        },
     ],
 };
 
@@ -137,8 +176,16 @@ pub static ADDI: InstructionSpec = InstructionSpec {
     opcode: 0x02,
 };
 
+/// The `load` instruction, in the load format.
+pub static LOAD: InstructionSpec = InstructionSpec {
+    name: "load",
+    operation: Operation::Load,
+    format: &FORMAT_LOAD,
+    opcode: 0x03,
+};
+
 /// Every instruction the core implements.
-pub static INSTRUCTIONS: &[&InstructionSpec] = &[&ADD, &ADDI];
+pub static INSTRUCTIONS: &[&InstructionSpec] = &[&ADD, &ADDI, &LOAD];
 
 /// The instruction the ISA calls `name`, if it has one.
 #[must_use]

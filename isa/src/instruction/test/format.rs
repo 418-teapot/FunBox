@@ -1,6 +1,10 @@
 use crate::instruction::format::fits;
 use crate::test::{PREDICATED, TestResult};
-use crate::{FieldKind, FormatSpec, INSTRUCTIONS, RoundingMode, Type};
+use crate::value::offset_bounds;
+use crate::{
+    AccessWidth, AddressSpace, CachePolicy, Extension, FieldKind, FormatSpec,
+    INSTRUCTIONS, RoundingMode, Type,
+};
 
 const NAME: &str = "{name}";
 
@@ -37,7 +41,7 @@ fn formats() -> Vec<&'static FormatSpec> {
 }
 
 /// Asserts that the template of `format` fills in every placeholder with one
-/// field, and each of them at most once.
+/// field or one element, and each of them at most once.
 fn assert_template(format: &FormatSpec) -> Result<(), String> {
     if !format.assembly.contains(NAME) {
         return Err(format!("{:?} does not assemble {NAME}", format.assembly));
@@ -46,9 +50,10 @@ fn assert_template(format: &FormatSpec) -> Result<(), String> {
     let mut seen: Vec<&str> = Vec::new();
 
     for label in placeholders(format.assembly)? {
-        if label != "name"
-            && !format.fields.iter().any(|field| field.name == label)
-        {
+        let known = format.fields.iter().any(|field| field.name == label)
+            || format.elements.iter().any(|element| element.label == label);
+
+        if label != "name" && !known {
             return Err(format!(
                 "{:?} assembles the unknown placeholder {{{label}}}",
                 format.assembly
@@ -112,7 +117,7 @@ fn assert_coverage(
     Ok(())
 }
 
-/// Asserts that the field of `format` can store every code of its kind.
+/// Asserts that each field of `format` can store every code of its kind.
 fn assert_codes(format: &FormatSpec) -> Result<(), String> {
     for field in format.fields {
         let codes: Vec<u64> = match field.kind {
@@ -124,6 +129,37 @@ fn assert_codes(format: &FormatSpec) -> Result<(), String> {
                 .copied()
                 .map(RoundingMode::code)
                 .collect(),
+            FieldKind::Space => AddressSpace::ALL
+                .iter()
+                .copied()
+                .map(AddressSpace::code)
+                .collect(),
+            FieldKind::Width => AccessWidth::ALL
+                .iter()
+                .copied()
+                .map(AccessWidth::code)
+                .collect(),
+            FieldKind::Cache => CachePolicy::ALL
+                .iter()
+                .copied()
+                .map(CachePolicy::code)
+                .collect(),
+            FieldKind::Extension => Extension::ALL
+                .iter()
+                .copied()
+                .map(Extension::code)
+                .collect(),
+            FieldKind::Offset => {
+                if offset_bounds(field.width()).is_none() {
+                    return Err(format!(
+                        "the offset field {} of {:?} has invalid width {}",
+                        field.name,
+                        format.assembly,
+                        field.width()
+                    ));
+                }
+                continue;
+            }
             FieldKind::Opcode
             | FieldKind::Bool
             | FieldKind::Reserved

@@ -1,8 +1,15 @@
-//! The values that the fields of an instruction word carry: the types and
-//! rounding modes of the ISA, and the operands of its instructions.
+//! The values that the fields of an instruction word carry: the types,
+//! rounding modes and memory vocabulary of the ISA, and the operands of its
+//! instructions.
 
 mod rounding;
 pub use self::rounding::RoundingMode;
+
+mod memory;
+pub use self::memory::{
+    AccessWidth, AddressSpace, CachePolicy, Extension, offset_bounds,
+    offset_code, offset_from_code,
+};
 
 mod r#type;
 pub use self::r#type::Type;
@@ -25,4 +32,14 @@ pub enum Value {
     Predicate(usize),
     /// An immediate value.
     Immediate(u32),
+    /// An address space of the ISA.
+    Space(AddressSpace),
+    /// An access width of the ISA.
+    Width(AccessWidth),
+    /// A cache policy of the ISA.
+    Cache(CachePolicy),
+    /// A widening extension of the ISA.
+    Extension(Extension),
+    /// A signed byte offset.
+    Offset(i32),
 }

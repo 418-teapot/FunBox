@@ -12,7 +12,10 @@ use std::fmt;
 use self::error::Error;
 use self::format::{FieldKind, FieldSpec, fits};
 use self::spec::InstructionSpec;
-use crate::value::{RoundingMode, Type, Value};
+use crate::value::{
+    AccessWidth, AddressSpace, CachePolicy, Extension, RoundingMode, Type,
+    Value, offset_code, offset_from_code,
+};
 use crate::{GPR_COUNT, INSTRUCTIONS, PREDICATE_COUNT};
 
 /// One instruction: the static definition of it and the word that encodes it.
@@ -31,10 +34,7 @@ impl Instruction {
     /// # Errors
     ///
     /// Returns [`Error::InvalidEncoding`] when `word` does not carry the fixed
-    /// bits of `spec`, or when a field of it holds a code that the ISA does
-    /// not define: an unmapped type or rounding code, or a general-purpose
-    /// register index outside [`GPR_COUNT`], or a predicate index outside
-    /// [`PREDICATE_COUNT`].
+    /// bits of `spec`, or when any field holds a code the ISA does not define.
     pub fn new(
         spec: &'static InstructionSpec,
         word: u64,
@@ -80,6 +80,15 @@ impl Instruction {
                 Value::Predicate(usize::try_from(code).ok()?)
             }
             FieldKind::Immediate => Value::Immediate(u32::try_from(code).ok()?),
+            FieldKind::Space => Value::Space(AddressSpace::from_code(code)?),
+            FieldKind::Width => Value::Width(AccessWidth::from_code(code)?),
+            FieldKind::Cache => Value::Cache(CachePolicy::from_code(code)?),
+            FieldKind::Extension => {
+                Value::Extension(Extension::from_code(code)?)
+            }
+            FieldKind::Offset => {
+                Value::Offset(offset_from_code(code, field.width())?)
+            }
             FieldKind::Opcode | FieldKind::Reserved => return None,
         })
     }
@@ -139,6 +148,51 @@ impl Instruction {
         }
     }
 
+    /// The address space the field called `name` stores.
+    #[must_use]
+    pub fn space_of(&self, name: &str) -> Option<AddressSpace> {
+        match self.value(name)? {
+            Value::Space(space) => Some(space),
+            _ => None,
+        }
+    }
+
+    /// The access width the field called `name` stores.
+    #[must_use]
+    pub fn width_of(&self, name: &str) -> Option<AccessWidth> {
+        match self.value(name)? {
+            Value::Width(width) => Some(width),
+            _ => None,
+        }
+    }
+
+    /// The cache policy the field called `name` stores.
+    #[must_use]
+    pub fn cache_of(&self, name: &str) -> Option<CachePolicy> {
+        match self.value(name)? {
+            Value::Cache(policy) => Some(policy),
+            _ => None,
+        }
+    }
+
+    /// The extension the field called `name` stores.
+    #[must_use]
+    pub fn extension_of(&self, name: &str) -> Option<Extension> {
+        match self.value(name)? {
+            Value::Extension(extension) => Some(extension),
+            _ => None,
+        }
+    }
+
+    /// The signed byte offset the field called `name` stores.
+    #[must_use]
+    pub fn offset_of(&self, name: &str) -> Option<i32> {
+        match self.value(name)? {
+            Value::Offset(offset) => Some(offset),
+            _ => None,
+        }
+    }
+
     fn check_fields(&self) -> Result<(), Error> {
         for field in self.spec.format.fields {
             match field.kind {
@@ -155,6 +209,26 @@ impl Instruction {
                 }
                 FieldKind::Predicate => {
                     check_index(field.read(self.word), PREDICATE_COUNT)?;
+                }
+                FieldKind::Space => {
+                    AddressSpace::from_code(field.read(self.word))
+                        .ok_or(Error::InvalidEncoding)?;
+                }
+                FieldKind::Width => {
+                    AccessWidth::from_code(field.read(self.word))
+                        .ok_or(Error::InvalidEncoding)?;
+                }
+                FieldKind::Cache => {
+                    CachePolicy::from_code(field.read(self.word))
+                        .ok_or(Error::InvalidEncoding)?;
+                }
+                FieldKind::Extension => {
+                    Extension::from_code(field.read(self.word))
+                        .ok_or(Error::InvalidEncoding)?;
+                }
+                FieldKind::Offset => {
+                    offset_from_code(field.read(self.word), field.width())
+                        .ok_or(Error::InvalidEncoding)?;
                 }
                 FieldKind::Opcode
                 | FieldKind::Bool
@@ -274,6 +348,14 @@ fn code_of(field: &FieldSpec, name: &str, value: Value) -> Result<u64, Error> {
         }
         (FieldKind::Predicate, Value::Predicate(index)) => {
             checked_code(name, index, PREDICATE_COUNT)?
+        }
+        (FieldKind::Space, Value::Space(space)) => space.code(),
+        (FieldKind::Width, Value::Width(width)) => width.code(),
+        (FieldKind::Cache, Value::Cache(policy)) => policy.code(),
+        (FieldKind::Extension, Value::Extension(extension)) => extension.code(),
+        (FieldKind::Offset, Value::Offset(offset)) => {
+            offset_code(offset, field.width())
+                .ok_or_else(|| Error::TooWide(name.to_owned()))?
         }
         _ => return Err(Error::WrongKind(name.to_owned())),
     };

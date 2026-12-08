@@ -7,8 +7,14 @@ use std::fmt;
 pub enum SourceErrorKind {
     /// The ISA has no instruction of this name.
     UnknownInstruction(String),
+    /// The instruction does not accept a predicate.
+    UnexpectedPredicate(String),
     /// The ISA has no type of this name.
     UnknownType(String),
+    /// The type is not supported by this instruction.
+    UnsupportedType(String),
+    /// The ISA has no address space of this name.
+    UnknownSpace(String),
     /// The mnemonic carries a modifier that is not accepted here, such as
     /// `.none` or `.false`.
     UnknownModifier(String),
@@ -28,6 +34,17 @@ pub enum SourceErrorKind {
     InvalidImmediate(String),
     /// The immediate is outside the range the ISA accepts.
     ImmediateOutOfRange(String),
+    /// The operand is not a byte offset of an address.
+    InvalidOffset(String),
+    /// The byte offset is outside the range the offset field accepts.
+    OffsetOutOfRange {
+        /// The offset text as written.
+        text: String,
+        /// The smallest offset the field accepts.
+        min: i32,
+        /// The largest offset the field accepts.
+        max: i32,
+    },
     /// The format cannot hold the value the text states for a field.
     Encoding(crate::Error),
 }
@@ -38,8 +55,20 @@ impl fmt::Display for SourceErrorKind {
             Self::UnknownInstruction(name) => {
                 write!(formatter, "the ISA has no instruction {name:?}")
             }
+            Self::UnexpectedPredicate(name) => {
+                write!(
+                    formatter,
+                    "the instruction {name:?} does not accept a predicate"
+                )
+            }
             Self::UnknownType(name) => {
                 write!(formatter, "the ISA has no type {name:?}")
+            }
+            Self::UnsupportedType(name) => {
+                write!(formatter, "the type {name:?} is not supported here")
+            }
+            Self::UnknownSpace(name) => {
+                write!(formatter, "the ISA has no address space {name:?}")
             }
             Self::UnknownModifier(text) => {
                 write!(formatter, "{text:?} is not a modifier here")
@@ -71,6 +100,15 @@ impl fmt::Display for SourceErrorKind {
                 write!(
                     formatter,
                     "the immediate {text:?} is outside -2147483648..=4294967295"
+                )
+            }
+            Self::InvalidOffset(text) => {
+                write!(formatter, "{text:?} is not an offset")
+            }
+            Self::OffsetOutOfRange { text, min, max } => {
+                write!(
+                    formatter,
+                    "the offset {text:?} is outside {min}..={max}"
                 )
             }
             Self::Encoding(error) => {
