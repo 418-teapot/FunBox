@@ -32,33 +32,33 @@ fn offset_out_of_range(text: &str) -> Kind {
 fn documented_loads_round_trip() -> TestResult {
     let cases = [
         (
-            "@p0 load.gpr.global.i32.ca r1, [r2+4]",
-            "@p0 load.gpr.global.i32 r1, [r2+4]",
+            "@p0 load.gpr.global.s32.ca r1, [r2+4]",
+            "@p0 load.gpr.global.s32 r1, [r2+4]",
             0x0198_0042_0100_0004_u64,
         ),
         (
-            "load.gpr.global.i32 r1, [r2+4]",
-            "load.gpr.global.i32 r1, [r2+4]",
+            "load.gpr.global.s32 r1, [r2+4]",
+            "load.gpr.global.s32 r1, [r2+4]",
             0x0198_7042_0100_0004,
         ),
         (
-            "@pt load.gpr.global.i32.ca r1, [r2+4]",
-            "load.gpr.global.i32 r1, [r2+4]",
+            "@pt load.gpr.global.s32.ca r1, [r2+4]",
+            "load.gpr.global.s32 r1, [r2+4]",
             0x0198_7042_0100_0004,
         ),
         (
-            "@p0 load.gpr.global.i32.cg r1, [r2+4]",
-            "@p0 load.gpr.global.i32.cg r1, [r2+4]",
+            "@p0 load.gpr.global.s32.cg r1, [r2+4]",
+            "@p0 load.gpr.global.s32.cg r1, [r2+4]",
             0x0198_8042_0100_0004,
         ),
         (
-            "load.gpr.global.i64.cv r2, [r1]",
-            "load.gpr.global.i64.cv r2, [r1]",
+            "load.gpr.global.s64.cv r2, [r1]",
+            "load.gpr.global.s64.cv r2, [r1]",
             0x019e_7081_0100_0000,
         ),
         (
-            "@pt load.gpr.param.i64.cv r63, [r62-1]",
-            "load.gpr.param.i64.cv r63, [r62-1]",
+            "@pt load.gpr.param.s64.cv r63, [r62-1]",
+            "load.gpr.param.s64.cv r63, [r62-1]",
             0x01de_7ffe_01ff_ffff,
         ),
         (
@@ -105,10 +105,10 @@ fn load_types_encode_width_and_extension() -> TestResult {
         ("u16", "u16", 1, 0),
         ("u32", "u32", 2, 0),
         ("u64", "u64", 3, 0),
-        ("i8", "i8", 0, 1),
-        ("i16", "i16", 1, 1),
-        ("i32", "i32", 2, 1),
-        ("i64", "i64", 3, 1),
+        ("s8", "s8", 0, 1),
+        ("s16", "s16", 1, 1),
+        ("s32", "s32", 2, 1),
+        ("s64", "s64", 3, 1),
         ("f16", "u16", 1, 0),
         ("bf16", "u16", 1, 0),
         ("f32", "u32", 2, 0),
@@ -194,9 +194,9 @@ fn invalid_load_modifiers_report_column() -> TestResult {
             Kind::UnknownSpace("bogus".to_owned()),
         ),
         (
-            "@p0 load.gpr.global.s32 r1, [r2]",
+            "@p0 load.gpr.global.i32 r1, [r2]",
             21,
-            Kind::UnknownType("s32".to_owned()),
+            Kind::UnknownType("i32".to_owned()),
         ),
         (
             "@p0 load.gpr.global.b08 r1, [r2]",
@@ -229,7 +229,7 @@ fn invalid_load_modifiers_report_column() -> TestResult {
             Kind::UnknownType("u032".to_owned()),
         ),
         (
-            "@p0 load.gpr.global.i32.default r1, [r2+4]",
+            "@p0 load.gpr.global.s32.default r1, [r2+4]",
             24,
             Kind::UnknownModifier(".default".to_owned()),
         ),
@@ -257,6 +257,11 @@ fn invalid_load_modifiers_report_column() -> TestResult {
             "addi.gpr.b8 r1, r2, 0x0",
             10,
             Kind::UnknownType("b8".to_owned()),
+        ),
+        (
+            "addi.gpr.i32 r1, r2, 0x0",
+            10,
+            Kind::UnknownType("i32".to_owned()),
         ),
     ];
 

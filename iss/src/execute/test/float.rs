@@ -377,7 +377,7 @@ fn satfinite_saturates_finite_overflow_only() {
 fn unsupported_types_are_rejected() {
     let cases = [
         (Type::U64, RoundingMode::Rne),
-        (Type::I8, RoundingMode::None),
+        (Type::S8, RoundingMode::None),
         (Type::Bool, RoundingMode::Rne),
     ];
 

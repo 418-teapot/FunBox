@@ -239,7 +239,7 @@ fn reserved_bits_carry_no_identity() -> TestResult {
     let samples = [
         add(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
         add(Type::F32, RoundingMode::Rne, true, 5, 6, 7)?,
-        addi(Type::I8, RoundingMode::None, false, 1, 2, 3)?,
+        addi(Type::S8, RoundingMode::None, false, 1, 2, 3)?,
         addi(Type::U64, RoundingMode::Rtz, true, 5, 6, 0xdead_beef)?,
         load(LoadFields {
             space: AddressSpace::Param,

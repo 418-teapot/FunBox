@@ -5,13 +5,13 @@ fn types_carry_the_documented_codes() {
     // Type, name, code, width, signedness and class.
     let rows = [
         (Type::U64, "u64", 0, 64, Some(false), "integer"),
-        (Type::I64, "i64", 1, 64, Some(true), "integer"),
+        (Type::S64, "s64", 1, 64, Some(true), "integer"),
         (Type::U32, "u32", 2, 32, Some(false), "integer"),
-        (Type::I32, "i32", 3, 32, Some(true), "integer"),
+        (Type::S32, "s32", 3, 32, Some(true), "integer"),
         (Type::U16, "u16", 4, 16, Some(false), "integer"),
-        (Type::I16, "i16", 5, 16, Some(true), "integer"),
+        (Type::S16, "s16", 5, 16, Some(true), "integer"),
         (Type::U8, "u8", 6, 8, Some(false), "integer"),
-        (Type::I8, "i8", 7, 8, Some(true), "integer"),
+        (Type::S8, "s8", 7, 8, Some(true), "integer"),
         (Type::F32, "f32", 8, 32, None, "float"),
         (Type::Tf32, "tf32", 9, 32, None, "float"),
         (Type::F16, "f16", 10, 16, None, "float"),
@@ -42,5 +42,13 @@ fn types_carry_the_documented_codes() {
             "the class of {name}"
         );
         assert_eq!(kind.is_float(), class == "float", "the class of {name}");
+    }
+
+    for legacy in ["i64", "i32", "i16", "i8"] {
+        assert_eq!(
+            Type::from_name(legacy),
+            None,
+            "legacy type {legacy} should not be accepted"
+        );
     }
 }

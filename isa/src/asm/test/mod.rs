@@ -26,7 +26,7 @@ fn the_tools_round_trip_the_documented_words() -> TestResult {
         ("addi.gpr.u64 r1, r2, 0xffffffff", 0x0100_0042_ffff_ffff),
         ("add.gpr.f32.rne.sat r5, r6, r7", 0x00a0_c146_1c00_0000),
         (
-            "addi.gpr.i32.rtz r63, r62, 0xffffffff",
+            "addi.gpr.s32.rtz r63, r62, 0xffffffff",
             0x010d_0ffe_ffff_ffff,
         ),
         (

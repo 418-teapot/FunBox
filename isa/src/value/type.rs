@@ -4,19 +4,19 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Type {
     /// 64-bit signed integer.
-    I64,
+    S64,
     /// 64-bit unsigned integer.
     U64,
     /// 32-bit signed integer.
-    I32,
+    S32,
     /// 32-bit unsigned integer.
     U32,
     /// 16-bit signed integer.
-    I16,
+    S16,
     /// 16-bit unsigned integer.
     U16,
     /// 8-bit signed integer.
-    I8,
+    S8,
     /// 8-bit unsigned integer.
     U8,
     /// IEEE 754 binary32 floating point.
@@ -51,13 +51,13 @@ impl Type {
     /// Every type of the ISA, in the order of their codes.
     pub const ALL: &[Self] = &[
         Self::U64,
-        Self::I64,
+        Self::S64,
         Self::U32,
-        Self::I32,
+        Self::S32,
         Self::U16,
-        Self::I16,
+        Self::S16,
         Self::U8,
-        Self::I8,
+        Self::S8,
         Self::F32,
         Self::Tf32,
         Self::F16,
@@ -78,13 +78,13 @@ impl Type {
     pub const fn code(self) -> u64 {
         match self {
             Self::U64 => 0,
-            Self::I64 => 1,
+            Self::S64 => 1,
             Self::U32 => 2,
-            Self::I32 => 3,
+            Self::S32 => 3,
             Self::U16 => 4,
-            Self::I16 => 5,
+            Self::S16 => 5,
             Self::U8 => 6,
-            Self::I8 => 7,
+            Self::S8 => 7,
             Self::F32 => 8,
             Self::Tf32 => 9,
             Self::F16 => 10,
@@ -107,13 +107,13 @@ impl Type {
     pub const fn from_code(code: u64) -> Option<Self> {
         Some(match code {
             0 => Self::U64,
-            1 => Self::I64,
+            1 => Self::S64,
             2 => Self::U32,
-            3 => Self::I32,
+            3 => Self::S32,
             4 => Self::U16,
-            5 => Self::I16,
+            5 => Self::S16,
             6 => Self::U8,
-            7 => Self::I8,
+            7 => Self::S8,
             8 => Self::F32,
             9 => Self::Tf32,
             10 => Self::F16,
@@ -135,13 +135,13 @@ impl Type {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::I64 => "i64",
+            Self::S64 => "s64",
             Self::U64 => "u64",
-            Self::I32 => "i32",
+            Self::S32 => "s32",
             Self::U32 => "u32",
-            Self::I16 => "i16",
+            Self::S16 => "s16",
             Self::U16 => "u16",
-            Self::I8 => "i8",
+            Self::S8 => "s8",
             Self::U8 => "u8",
             Self::F32 => "f32",
             Self::Tf32 => "tf32",
@@ -190,13 +190,13 @@ impl Type {
     pub const fn is_integer(self) -> bool {
         matches!(
             self,
-            Self::I64
+            Self::S64
                 | Self::U64
-                | Self::I32
+                | Self::S32
                 | Self::U32
-                | Self::I16
+                | Self::S16
                 | Self::U16
-                | Self::I8
+                | Self::S8
                 | Self::U8
         )
     }
@@ -205,10 +205,10 @@ impl Type {
     #[must_use]
     pub const fn width(self) -> u32 {
         match self {
-            Self::I64 | Self::U64 => 64,
-            Self::I32 | Self::U32 | Self::F32 | Self::Tf32 => 32,
-            Self::I16 | Self::U16 | Self::F16 | Self::Bf16 => 16,
-            Self::I8
+            Self::S64 | Self::U64 => 64,
+            Self::S32 | Self::U32 | Self::F32 | Self::Tf32 => 32,
+            Self::S16 | Self::U16 | Self::F16 | Self::Bf16 => 16,
+            Self::S8
             | Self::U8
             | Self::F8e8m0fnu
             | Self::F8e5m2
@@ -225,7 +225,7 @@ impl Type {
     #[must_use]
     pub const fn signedness(self) -> Option<bool> {
         match self {
-            Self::I64 | Self::I32 | Self::I16 | Self::I8 => Some(true),
+            Self::S64 | Self::S32 | Self::S16 | Self::S8 => Some(true),
             Self::U64 | Self::U32 | Self::U16 | Self::U8 => Some(false),
             Self::F32
             | Self::Tf32

@@ -1036,7 +1036,7 @@ fn write_element(
             };
 
             text.push(if extension == Extension::Sign {
-                'i'
+                's'
             } else {
                 'u'
             });
