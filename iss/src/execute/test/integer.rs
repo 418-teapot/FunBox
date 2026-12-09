@@ -1,5 +1,6 @@
 use super::TestResult;
 use crate::execute::execute;
+use crate::memory::Memory;
 use crate::regs::Regs;
 use isa::test_utils::{add, addi};
 use isa::{RoundingMode, Type};
@@ -30,9 +31,10 @@ fn integer_addition_ignores_the_rounding_mode() -> TestResult {
             let register_form = add(kind, rounding, false, 3, 1, 2)?;
             let immediate_form = addi(kind, rounding, false, 3, 1, imm)?;
 
-            assert_eq!(
-                execute(&register_form, &mut regs),
-                Ok(()),
+            let memory = Memory::new();
+
+            assert!(
+                execute(&register_form, &mut regs, &memory).is_ok(),
                 "{kind:?} {rounding:?} add failed"
             );
             assert_eq!(
@@ -40,9 +42,8 @@ fn integer_addition_ignores_the_rounding_mode() -> TestResult {
                 expected,
                 "{kind:?} {rounding:?} add gave the wrong result"
             );
-            assert_eq!(
-                execute(&immediate_form, &mut regs),
-                Ok(()),
+            assert!(
+                execute(&immediate_form, &mut regs, &memory).is_ok(),
                 "{kind:?} {rounding:?} addi failed"
             );
             assert_eq!(
@@ -68,9 +69,9 @@ fn overlapping_operands_read_the_original_values() -> TestResult {
 
         let instruction =
             add(Type::U64, RoundingMode::None, false, rd, rs1, rs2)?;
-        let result = execute(&instruction, &mut regs);
+        let result = execute(&instruction, &mut regs, &Memory::new());
 
-        assert_eq!(result, Ok(()), "add r{rd}, r{rs1}, r{rs2} failed");
+        assert!(result.is_ok(), "add r{rd}, r{rs1}, r{rs2} failed");
         assert_eq!(
             regs.read_gpr(rd),
             expected,
@@ -88,9 +89,9 @@ fn overlapping_operands_read_the_original_values() -> TestResult {
         regs.write_gpr(1, lhs);
 
         let instruction = addi(kind, RoundingMode::None, false, rd, rs1, imm)?;
-        let result = execute(&instruction, &mut regs);
+        let result = execute(&instruction, &mut regs, &Memory::new());
 
-        assert_eq!(result, Ok(()), "{kind:?} addi r{rd}, r{rs1} failed");
+        assert!(result.is_ok(), "{kind:?} addi r{rd}, r{rs1} failed");
         assert_eq!(
             regs.read_gpr(rd),
             expected,
@@ -123,9 +124,9 @@ fn s64_addition_wraps_or_saturates() -> TestResult {
         regs.write_gpr(2, rhs_bits);
 
         let instruction = add(Type::S64, RoundingMode::None, sat, 3, 1, 2)?;
-        let result = execute(&instruction, &mut regs);
+        let result = execute(&instruction, &mut regs, &Memory::new());
 
-        assert_eq!(result, Ok(()), "{lhs} + {rhs} (sat {sat}) failed");
+        assert!(result.is_ok(), "{lhs} + {rhs} (sat {sat}) failed");
         assert_eq!(
             regs.read_gpr(3),
             u64::from_ne_bytes(expected.to_ne_bytes()),
@@ -152,9 +153,9 @@ fn u64_addition_wraps_or_saturates() -> TestResult {
         regs.write_gpr(2, rhs);
 
         let instruction = add(Type::U64, RoundingMode::None, sat, 3, 1, 2)?;
-        let result = execute(&instruction, &mut regs);
+        let result = execute(&instruction, &mut regs, &Memory::new());
 
-        assert_eq!(result, Ok(()), "{lhs:#x} + {rhs:#x} (sat {sat}) failed");
+        assert!(result.is_ok(), "{lhs:#x} + {rhs:#x} (sat {sat}) failed");
         assert_eq!(
             regs.read_gpr(3),
             expected,
@@ -181,9 +182,9 @@ fn u64_immediate_zero_extends_and_wraps_or_saturates() -> TestResult {
         regs.write_gpr(1, lhs);
 
         let instruction = addi(Type::U64, RoundingMode::None, sat, 3, 1, imm)?;
-        let result = execute(&instruction, &mut regs);
+        let result = execute(&instruction, &mut regs, &Memory::new());
 
-        assert_eq!(result, Ok(()), "{lhs:#x} + {imm:#x} (sat {sat}) failed");
+        assert!(result.is_ok(), "{lhs:#x} + {imm:#x} (sat {sat}) failed");
         assert_eq!(
             regs.read_gpr(3),
             expected,
@@ -211,9 +212,9 @@ fn s64_immediate_sign_extends_and_wraps_or_saturates() -> TestResult {
         regs.write_gpr(1, u64::from_ne_bytes(lhs.to_ne_bytes()));
 
         let instruction = addi(Type::S64, RoundingMode::None, sat, 3, 1, imm)?;
-        let result = execute(&instruction, &mut regs);
+        let result = execute(&instruction, &mut regs, &Memory::new());
 
-        assert_eq!(result, Ok(()), "{lhs} + {imm:#x} (sat {sat}) failed");
+        assert!(result.is_ok(), "{lhs} + {imm:#x} (sat {sat}) failed");
         assert_eq!(
             regs.read_gpr(3),
             u64::from_ne_bytes(expected.to_ne_bytes()),
@@ -236,11 +237,10 @@ fn add_result(
     regs.write_gpr(2, rhs);
 
     let instruction = add(kind, RoundingMode::None, sat, 3, 1, 2)?;
-    let result = execute(&instruction, &mut regs);
+    let result = execute(&instruction, &mut regs, &Memory::new());
 
-    assert_eq!(
-        result,
-        Ok(()),
+    assert!(
+        result.is_ok(),
         "{kind:?} {lhs:#x} + {rhs:#x} (sat {sat}) failed"
     );
 
@@ -258,11 +258,10 @@ fn addi_result(
     regs.write_gpr(1, lhs);
 
     let instruction = addi(kind, RoundingMode::None, sat, 3, 1, imm)?;
-    let result = execute(&instruction, &mut regs);
+    let result = execute(&instruction, &mut regs, &Memory::new());
 
-    assert_eq!(
-        result,
-        Ok(()),
+    assert!(
+        result.is_ok(),
         "{kind:?} {lhs:#x} + {imm:#x} (sat {sat}) failed"
     );
 

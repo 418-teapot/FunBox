@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use isa::{Instruction, asm, bytecode};
+use iss::memory::{Memory, MemoryAccess};
 use iss::regs::{GPR_COUNT, PREDICATE_COUNT, Regs};
 use iss::run::{RunError, Runner, Step, Writeback};
 use serde::Serialize;
@@ -13,7 +14,51 @@ use serde::ser::{SerializeMap, Serializer};
 
 mod args;
 
-const USAGE: &str = "usage: fun-iss input.bin -o trace.jsonl";
+const USAGE: &str =
+    "usage: fun-iss input.bin [--mem space:address=file]... -o trace.jsonl";
+
+struct MemoryRecord {
+    op: &'static str,
+    space: &'static str,
+    address: String,
+    width: usize,
+    value: String,
+    cache: &'static str,
+}
+
+impl MemoryRecord {
+    fn from_access(access: MemoryAccess) -> Self {
+        let width = access.width.bytes();
+        let value =
+            format!("{:0hex_width$x}", access.value, hex_width = width * 2);
+
+        Self {
+            op: access.op.name(),
+            space: access.space.name(),
+            address: hex(access.address),
+            width,
+            value,
+            cache: access.cache.name(),
+        }
+    }
+}
+
+impl Serialize for MemoryRecord {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut entry = serializer.serialize_map(Some(6))?;
+
+        entry.serialize_entry("op", self.op)?;
+        entry.serialize_entry("space", self.space)?;
+        entry.serialize_entry("address", &self.address)?;
+        entry.serialize_entry("width", &self.width)?;
+        entry.serialize_entry("value", &self.value)?;
+        entry.serialize_entry("cache", self.cache)?;
+        entry.end()
+    }
+}
 
 enum Line {
     Step {
@@ -23,6 +68,7 @@ enum Line {
         word: String,
         asm: String,
         writes: BTreeMap<String, String>,
+        memory: Vec<MemoryRecord>,
     },
     Final {
         pc: String,
@@ -39,6 +85,12 @@ impl Line {
             writes.insert(format!("r{register}"), hex(value));
         }
 
+        let memory = step
+            .memory
+            .into_iter()
+            .map(MemoryRecord::from_access)
+            .collect();
+
         Self::Step {
             step: step.step,
             offset: step.offset,
@@ -46,6 +98,7 @@ impl Line {
             word: hex(step.instruction.word()),
             asm: asm::text(&step.instruction),
             writes,
+            memory,
         }
     }
 
@@ -75,8 +128,9 @@ impl Serialize for Line {
                 word,
                 asm,
                 writes,
+                memory,
             } => {
-                let mut line = serializer.serialize_map(Some(7))?;
+                let mut line = serializer.serialize_map(Some(8))?;
 
                 line.serialize_entry("kind", "step")?;
                 line.serialize_entry("step", step)?;
@@ -85,6 +139,7 @@ impl Serialize for Line {
                 line.serialize_entry("word", word)?;
                 line.serialize_entry("asm", asm)?;
                 line.serialize_entry("writes", writes)?;
+                line.serialize_entry("memory", memory)?;
                 line.end()
             }
             Self::Final { pc, preds, regs } => {
@@ -112,12 +167,28 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let args::Arguments { input, output } = args::read(USAGE)?;
+    let args::Arguments {
+        input,
+        output,
+        memory: memory_args,
+    } = args::read(USAGE)?;
+    let mut memory = Memory::new();
+
+    for region in memory_args {
+        let data = fs::read(&region.file).map_err(|error| {
+            format!("cannot read {}: {error}", region.file.display())
+        })?;
+
+        memory
+            .load(region.space, region.address, &data)
+            .map_err(|error| format!("{}: {error}", region.file.display()))?;
+    }
+
     let bytes = fs::read(&input)
         .map_err(|error| format!("cannot read {}: {error}", input.display()))?;
     let instructions = bytecode::decode(&bytes)
         .map_err(|error| format!("{}: {error}", input.display()))?;
-    let trace = trace(&instructions)
+    let trace = trace(&instructions, memory)
         .map_err(|error| format!("{}: {error}", input.display()))?;
     let text = jsonl(&trace)?;
 
@@ -125,8 +196,11 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("cannot write {}: {error}", output.display()))
 }
 
-fn trace(instructions: &[Instruction]) -> Result<Vec<Line>, RunError> {
-    let mut runner = Runner::reset();
+fn trace(
+    instructions: &[Instruction],
+    memory: Memory,
+) -> Result<Vec<Line>, RunError> {
+    let mut runner = Runner::with_memory(memory);
     let mut trace = Vec::with_capacity(instructions.len() + 1);
 
     for instruction in instructions {

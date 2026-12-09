@@ -2,9 +2,10 @@
 
 use std::fmt;
 
-use isa::{Instruction, Operation, RoundingMode, Type};
+use isa::{AccessWidth, Extension, Instruction, Operation, RoundingMode, Type};
 
-use crate::regs::Regs;
+use crate::memory::{Memory, MemoryAccess, MemoryError, MemoryOp};
+use crate::regs::{Regs, gpr_is_writable};
 
 mod float;
 mod integer;
@@ -16,10 +17,35 @@ mod test;
 const TYPE: &str = "type";
 const ROUNDING: &str = "rounding";
 const SAT: &str = "sat";
-pub(crate) const RD: &str = "rd";
+const RD: &str = "rd";
 const RS1: &str = "rs1";
 const RS2: &str = "rs2";
 const IMM: &str = "imm";
+const SPACE: &str = "space";
+const WIDTH_FIELD: &str = "width";
+const CACHE: &str = "cache";
+const PRED: &str = "pred";
+const BASE: &str = "base";
+const EXT: &str = "ext";
+const OFFSET: &str = "offset";
+
+/// The register write a successfully executed instruction performs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Writeback {
+    /// The register that was written.
+    pub register: usize,
+    /// The value the register holds after the write.
+    pub value: u64,
+}
+
+/// Architectural effects produced by executing one instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Effect {
+    /// The register write performed, absent when no register is written or `rd` is `r0`.
+    pub writeback: Option<Writeback>,
+    /// The memory access performed, absent when no memory is accessed.
+    pub memory: Option<MemoryAccess>,
+}
 
 /// Error returned when an instruction cannot be executed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +56,21 @@ pub enum ExecuteError {
     InvalidRounding(Type),
     /// The format of the instruction lacks a field its operation reads.
     MissingField(&'static str),
+    /// Effective address computation overflowed 64-bit unsigned address space.
+    AddressOverflow {
+        /// Base register value.
+        base: u64,
+        /// Signed byte offset.
+        offset: i32,
+    },
+    /// A memory operation failed.
+    Memory(MemoryError),
+}
+
+impl From<MemoryError> for ExecuteError {
+    fn from(error: MemoryError) -> Self {
+        Self::Memory(error)
+    }
 }
 
 impl fmt::Display for ExecuteError {
@@ -44,32 +85,59 @@ impl fmt::Display for ExecuteError {
             Self::MissingField(name) => {
                 write!(formatter, "the instruction has no {name} field")
             }
+            Self::AddressOverflow { base, offset } => {
+                write!(
+                    formatter,
+                    "address overflow computing {base:#018x} + ({offset})"
+                )
+            }
+            Self::Memory(error) => error.fmt(formatter),
         }
     }
 }
 
-impl std::error::Error for ExecuteError {}
+impl std::error::Error for ExecuteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Memory(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
-/// Executes `instruction`, writing its result to `regs`.
+/// Executes `instruction` against `regs` and `memory`, returning its
+/// architectural effects.
 ///
-/// Integer types ignore `rounding`; `sat` applies to integer and
+/// Integer arithmetic types ignore `rounding`; `sat` applies to integer and
 /// floating-point types alike. A floating-point instruction needs a rounding
-/// mode.
+/// mode. A `load` instruction is guarded by its predicate and reads `memory`
+/// without mutating it.
 ///
 /// # Panics
 ///
-/// Panics if a register index is outside the register file; a decoded
-/// instruction never carries one.
+/// Panics if a register or predicate index is outside the register file; a
+/// decoded instruction never carries one.
 ///
 /// # Errors
 ///
-/// Returns [`ExecuteError::InvalidRounding`] for a floating-point instruction
-/// without a rounding mode, and [`ExecuteError::UnsupportedType`] for a type
-/// that adds to nothing; `regs` is left unchanged.
+/// Returns [`ExecuteError`] when the instruction cannot be executed (invalid
+/// rounding mode, unsupported type, missing field, address overflow, or memory
+/// error); `regs` is left unchanged.
 pub fn execute(
     instruction: &Instruction,
     regs: &mut Regs,
-) -> Result<(), ExecuteError> {
+    memory: &Memory,
+) -> Result<Effect, ExecuteError> {
+    match instruction.spec().operation {
+        Operation::Add | Operation::Addi => execute_add(instruction, regs),
+        Operation::Load => execute_load(instruction, regs, memory),
+    }
+}
+
+fn execute_add(
+    instruction: &Instruction,
+    regs: &mut Regs,
+) -> Result<Effect, ExecuteError> {
     let kind = instruction
         .type_of(TYPE)
         .ok_or(ExecuteError::MissingField(TYPE))?;
@@ -106,9 +174,95 @@ pub fn execute(
     };
     let value = add(kind, rounding, lhs, rhs, sat)?;
 
-    regs.write_gpr(rd, value);
+    Ok(Effect {
+        writeback: write_gpr_effect(regs, rd, value),
+        memory: None,
+    })
+}
 
-    Ok(())
+fn execute_load(
+    instruction: &Instruction,
+    regs: &mut Regs,
+    memory: &Memory,
+) -> Result<Effect, ExecuteError> {
+    let pred = instruction
+        .predicate_of(PRED)
+        .ok_or(ExecuteError::MissingField(PRED))?;
+
+    if !regs.read_predicate(pred) {
+        return Ok(Effect {
+            writeback: None,
+            memory: None,
+        });
+    }
+
+    let space = instruction
+        .space_of(SPACE)
+        .ok_or(ExecuteError::MissingField(SPACE))?;
+    let width = instruction
+        .width_of(WIDTH_FIELD)
+        .ok_or(ExecuteError::MissingField(WIDTH_FIELD))?;
+    let cache = instruction
+        .cache_of(CACHE)
+        .ok_or(ExecuteError::MissingField(CACHE))?;
+    let rd = instruction
+        .gpr_of(RD)
+        .ok_or(ExecuteError::MissingField(RD))?;
+    let base_reg = instruction
+        .gpr_of(BASE)
+        .ok_or(ExecuteError::MissingField(BASE))?;
+    let ext = instruction
+        .extension_of(EXT)
+        .ok_or(ExecuteError::MissingField(EXT))?;
+    let offset = instruction
+        .offset_of(OFFSET)
+        .ok_or(ExecuteError::MissingField(OFFSET))?;
+
+    let base = regs.read_gpr(base_reg);
+    let address = base
+        .checked_add_signed(i64::from(offset))
+        .ok_or(ExecuteError::AddressOverflow { base, offset })?;
+
+    let raw = memory.read(space, address, width)?;
+    let widened = widen(raw, width, ext);
+
+    Ok(Effect {
+        writeback: write_gpr_effect(regs, rd, widened),
+        memory: Some(MemoryAccess {
+            op: MemoryOp::Read,
+            space,
+            address,
+            width,
+            value: raw,
+            cache,
+        }),
+    })
+}
+
+const fn write_gpr_effect(
+    regs: &mut Regs,
+    register: usize,
+    value: u64,
+) -> Option<Writeback> {
+    regs.write_gpr(register, value);
+
+    if gpr_is_writable(register) {
+        Some(Writeback { register, value })
+    } else {
+        None
+    }
+}
+
+const fn widen(value: u64, width: AccessWidth, ext: Extension) -> u64 {
+    match ext {
+        Extension::Zero => value,
+        Extension::Sign => {
+            let shift = u64::BITS - width.bits();
+            let signed = i64::from_ne_bytes(value.to_ne_bytes());
+            let extended = (signed << shift) >> shift;
+            u64::from_ne_bytes(extended.to_ne_bytes())
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

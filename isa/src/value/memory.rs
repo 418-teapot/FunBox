@@ -30,9 +30,12 @@ impl AddressSpace {
         Self::Param,
     ];
 
-    /// The code the space field of a word carries for this space.
+    /// Number of address spaces defined by the ISA.
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// Zero-based index of this space in [`Self::ALL`].
     #[must_use]
-    pub const fn code(self) -> u64 {
+    pub const fn index(self) -> usize {
         match self {
             Self::Generic => 0,
             Self::Global => 1,
@@ -41,6 +44,12 @@ impl AddressSpace {
             Self::Const => 4,
             Self::Param => 5,
         }
+    }
+
+    /// The code the space field of a word carries for this space.
+    #[must_use]
+    pub const fn code(self) -> u64 {
+        self.index() as u64
     }
 
     /// Returns the space the space field carries under `code`, if the ISA
@@ -117,6 +126,12 @@ impl AccessWidth {
             3 => Self::W64,
             _ => return None,
         })
+    }
+
+    /// The width in bytes.
+    #[must_use]
+    pub const fn bytes(self) -> usize {
+        (self.bits() / 8) as usize
     }
 
     /// The width in bits.

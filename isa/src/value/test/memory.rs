@@ -11,9 +11,13 @@ fn memory_vocabulary_carries_the_documented_codes() {
         (AddressSpace::Const, "const", 4),
         (AddressSpace::Param, "param", 5),
     ];
-    assert_eq!(AddressSpace::ALL.len(), spaces.len());
-    for (space, name, code) in spaces {
+    assert_eq!(AddressSpace::COUNT, spaces.len());
+    assert_eq!(AddressSpace::ALL.len(), AddressSpace::COUNT);
+    for (index, (space, name, code)) in spaces.into_iter().enumerate() {
         assert_eq!((space.name(), space.code()), (name, code));
+        assert_eq!(space.index(), index);
+        assert_eq!(u64::try_from(space.index()), Ok(space.code()));
+        assert_eq!(AddressSpace::ALL[space.index()], space);
         assert_eq!(AddressSpace::from_code(code), Some(space));
         assert_eq!(AddressSpace::from_name(name), Some(space));
     }
@@ -43,6 +47,7 @@ fn memory_vocabulary_carries_the_documented_codes() {
     assert_eq!(AccessWidth::ALL.len(), widths.len());
     for (width, code, bits) in widths {
         assert_eq!((width.code(), width.bits()), (code, bits));
+        assert_eq!(u32::try_from(width.bytes()), Ok(width.bits() / 8));
         assert_eq!(AccessWidth::from_code(code), Some(width));
         assert_eq!(AccessWidth::from_bits(bits), Some(width));
     }

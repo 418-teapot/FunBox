@@ -7,6 +7,7 @@ use super::TestResult;
 use crate::execute::ExecuteError;
 use crate::execute::execute;
 use crate::execute::float::add as float_add;
+use crate::memory::Memory;
 use crate::regs::Regs;
 
 /// The instruction a form builds, or the error it reports.
@@ -59,7 +60,7 @@ fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() -> TestResul
             reference.write_gpr(2, 7);
 
             let instruction = build(kind, RoundingMode::None)?;
-            let result = execute(&instruction, &mut regs);
+            let result = execute(&instruction, &mut regs, &Memory::new());
 
             assert_eq!(
                 result,
@@ -89,11 +90,10 @@ fn rounded_add(
     regs.write_gpr(2, rhs);
 
     let instruction = add(kind, rounding, sat, 3, 1, 2)?;
-    let result = execute(&instruction, &mut regs);
+    let result = execute(&instruction, &mut regs, &Memory::new());
 
-    assert_eq!(
-        result,
-        Ok(()),
+    assert!(
+        result.is_ok(),
         "{kind:?} {lhs:#x} + {rhs:#x} ({rounding:?}, sat {sat}) failed"
     );
 
@@ -112,11 +112,10 @@ fn rounded_addi(
     regs.write_gpr(1, lhs);
 
     let instruction = addi(kind, rounding, sat, 3, 1, imm)?;
-    let result = execute(&instruction, &mut regs);
+    let result = execute(&instruction, &mut regs, &Memory::new());
 
-    assert_eq!(
-        result,
-        Ok(()),
+    assert!(
+        result.is_ok(),
         "{kind:?} {lhs:#x} + {imm:#x} ({rounding:?}, sat {sat}) failed"
     );
 

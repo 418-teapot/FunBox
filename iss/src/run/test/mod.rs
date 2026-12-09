@@ -1,8 +1,12 @@
 use super::{Runner, Step, Writeback};
 use crate::execute::ExecuteError;
+use crate::memory::{Memory, MemoryAccess, MemoryOp};
 use crate::regs::Regs;
-use isa::test_utils::{add, addi};
-use isa::{RoundingMode, Type};
+use isa::test_utils::{LoadFields, add, addi, load};
+use isa::{
+    AccessWidth, AddressSpace, CachePolicy, Extension, PREDICATE_TRUE,
+    RoundingMode, Type,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -37,6 +41,7 @@ fn program_steps_record_every_writeback() -> TestResult {
             pc: taken_pc,
             instruction: executed,
             writeback: recorded,
+            memory,
         } = runner.step(instruction)?;
 
         assert_eq!(index, taken, "step {index} reported another step");
@@ -50,6 +55,7 @@ fn program_steps_record_every_writeback() -> TestResult {
             writeback, recorded,
             "step {index} recorded another writeback"
         );
+        assert_eq!(memory, None, "step {index} recorded a memory access");
     }
 
     let mut reference = Regs::RESET;
@@ -108,6 +114,87 @@ fn failing_step_reports_its_position_without_advancing() -> TestResult {
         16,
         "the retried step did not advance the pc"
     );
+
+    Ok(())
+}
+
+#[test]
+fn runner_with_memory_executes_loads_and_records_memory_access() -> TestResult {
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0x1004, &[0x80, 0xff, 0x00, 0x00])?;
+
+    let mut runner = Runner::with_memory(memory.clone());
+    assert_eq!(runner.memory(), &memory);
+
+    let set_base = addi(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
+    let ld_s16 = load(LoadFields {
+        space: AddressSpace::Global,
+        width: AccessWidth::W16,
+        cache: CachePolicy::Cg,
+        pred: PREDICATE_TRUE,
+        rd: 2,
+        base: 1,
+        ext: Extension::Sign,
+        offset: 4,
+    })?;
+    let ld_skipped = load(LoadFields {
+        space: AddressSpace::Global,
+        width: AccessWidth::W32,
+        cache: CachePolicy::Ca,
+        pred: 0,
+        rd: 2,
+        base: 1,
+        ext: Extension::Zero,
+        offset: 99,
+    })?;
+    let ld_r0 = load(LoadFields {
+        space: AddressSpace::Global,
+        width: AccessWidth::W8,
+        cache: CachePolicy::Cv,
+        pred: PREDICATE_TRUE,
+        rd: 0,
+        base: 1,
+        ext: Extension::Zero,
+        offset: 4,
+    })?;
+
+    let s0 = runner.step(&set_base)?;
+    assert_eq!(s0.writeback, Some(writeback(1, 0x1000)));
+    assert_eq!(s0.memory, None);
+
+    let s1 = runner.step(&ld_s16)?;
+    assert_eq!(s1.writeback, Some(writeback(2, 0xffff_ffff_ffff_ff80)));
+    assert_eq!(
+        s1.memory,
+        Some(MemoryAccess {
+            op: MemoryOp::Read,
+            space: AddressSpace::Global,
+            address: 0x1004,
+            width: AccessWidth::W16,
+            value: 0xff80,
+            cache: CachePolicy::Cg,
+        })
+    );
+
+    let s2 = runner.step(&ld_skipped)?;
+    assert_eq!(s2.writeback, None);
+    assert_eq!(s2.memory, None);
+    assert_eq!(runner.regs().read_gpr(2), 0xffff_ffff_ffff_ff80);
+
+    let s3 = runner.step(&ld_r0)?;
+    assert_eq!(s3.writeback, None);
+    assert_eq!(
+        s3.memory,
+        Some(MemoryAccess {
+            op: MemoryOp::Read,
+            space: AddressSpace::Global,
+            address: 0x1004,
+            width: AccessWidth::W8,
+            value: 0x80,
+            cache: CachePolicy::Cv,
+        })
+    );
+    assert_eq!(runner.regs().read_gpr(0), 0);
 
     Ok(())
 }

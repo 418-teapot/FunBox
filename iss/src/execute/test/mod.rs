@@ -1,10 +1,12 @@
 mod float;
 mod integer;
+mod load;
 
 use isa::test_utils::{add, addi};
 use isa::{RoundingMode, Type};
 
 use crate::execute::{ExecuteError, execute};
+use crate::memory::Memory;
 use crate::regs::Regs;
 
 /// Shorthand for a test that only reports an error.
@@ -39,7 +41,7 @@ fn bool_never_adds() -> TestResult {
             [("add", register_form), ("addi", immediate_form)]
         {
             assert_eq!(
-                execute(&instruction, &mut regs),
+                execute(&instruction, &mut regs, &Memory::new()),
                 Err(ExecuteError::UnsupportedType(Type::Bool)),
                 "{form} with {rounding:?} was accepted"
             );

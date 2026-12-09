@@ -5,20 +5,14 @@ use std::fmt;
 use isa::Instruction;
 use isa::bytecode::WIDTH;
 
-use crate::execute::{ExecuteError, RD, execute};
-use crate::regs::{Regs, gpr_is_writable};
+use crate::execute::{ExecuteError, execute};
+use crate::memory::{Memory, MemoryAccess};
+use crate::regs::Regs;
+
+pub use crate::execute::Writeback;
 
 #[cfg(test)]
 mod test;
-
-/// The register write a successfully executed instruction performs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Writeback {
-    /// The register that was written.
-    pub register: usize,
-    /// The value the register holds after the write.
-    pub value: u64,
-}
 
 /// One successfully executed instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,8 +26,11 @@ pub struct Step {
     pub pc: u64,
     /// The instruction that executed.
     pub instruction: Instruction,
-    /// The write the instruction made, absent when `rd` is `r0`.
+    /// The write the instruction made, absent when no register is written or
+    /// `rd` is `r0`.
     pub writeback: Option<Writeback>,
+    /// The memory access the instruction performed, if any.
+    pub memory: Option<MemoryAccess>,
 }
 
 /// Error returned when a step cannot execute its instruction.
@@ -65,19 +62,27 @@ impl std::error::Error for RunError {
     }
 }
 
-/// A program under execution: its register file and step count.
+/// A program under execution: its register file, memory and step count.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Runner {
     regs: Regs,
+    memory: Memory,
     step: usize,
 }
 
 impl Runner {
-    /// A runner about to execute step zero.
+    /// A runner about to execute step zero with an empty memory.
     #[must_use]
     pub const fn reset() -> Self {
+        Self::with_memory(Memory::new())
+    }
+
+    /// A runner about to execute step zero with preloaded `memory`.
+    #[must_use]
+    pub const fn with_memory(memory: Memory) -> Self {
         Self {
             regs: Regs::RESET,
+            memory,
             step: 0,
         }
     }
@@ -86,6 +91,12 @@ impl Runner {
     #[must_use]
     pub const fn regs(&self) -> &Regs {
         &self.regs
+    }
+
+    /// The memory attached to the runner.
+    #[must_use]
+    pub const fn memory(&self) -> &Memory {
+        &self.memory
     }
 
     /// Executes `instruction` at the current step, then advances one step and
@@ -103,12 +114,13 @@ impl Runner {
         let offset = index * WIDTH;
         let pc = self.regs.read_pc();
 
-        execute(instruction, &mut self.regs).map_err(|source| RunError {
-            step: index,
-            offset,
-            instruction: *instruction,
-            source,
-        })?;
+        let effect = execute(instruction, &mut self.regs, &self.memory)
+            .map_err(|source| RunError {
+                step: index,
+                offset,
+                instruction: *instruction,
+                source,
+            })?;
 
         self.step = index + 1;
         self.regs.write_pc(pc + WIDTH as u64);
@@ -118,20 +130,8 @@ impl Runner {
             offset,
             pc,
             instruction: *instruction,
-            writeback: self.writeback(instruction),
-        })
-    }
-
-    fn writeback(&self, instruction: &Instruction) -> Option<Writeback> {
-        let register = instruction.gpr_of(RD)?;
-
-        if !gpr_is_writable(register) {
-            return None;
-        }
-
-        Some(Writeback {
-            register,
-            value: self.regs.read_gpr(register),
+            writeback: effect.writeback,
+            memory: effect.memory,
         })
     }
 }
