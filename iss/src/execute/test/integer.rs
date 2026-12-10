@@ -31,10 +31,10 @@ fn integer_addition_ignores_the_rounding_mode() -> TestResult {
             let register_form = add(kind, rounding, false, 3, 1, 2)?;
             let immediate_form = addi(kind, rounding, false, 3, 1, imm)?;
 
-            let memory = Memory::new();
+            let mut memory = Memory::new();
 
             assert!(
-                execute(&register_form, &mut regs, &memory).is_ok(),
+                execute(&register_form, &mut regs, &mut memory).is_ok(),
                 "{kind:?} {rounding:?} add failed"
             );
             assert_eq!(
@@ -43,7 +43,7 @@ fn integer_addition_ignores_the_rounding_mode() -> TestResult {
                 "{kind:?} {rounding:?} add gave the wrong result"
             );
             assert!(
-                execute(&immediate_form, &mut regs, &memory).is_ok(),
+                execute(&immediate_form, &mut regs, &mut memory).is_ok(),
                 "{kind:?} {rounding:?} addi failed"
             );
             assert_eq!(
@@ -69,7 +69,7 @@ fn overlapping_operands_read_the_original_values() -> TestResult {
 
         let instruction =
             add(Type::U64, RoundingMode::None, false, rd, rs1, rs2)?;
-        let result = execute(&instruction, &mut regs, &Memory::new());
+        let result = execute(&instruction, &mut regs, &mut Memory::new());
 
         assert!(result.is_ok(), "add r{rd}, r{rs1}, r{rs2} failed");
         assert_eq!(
@@ -89,7 +89,7 @@ fn overlapping_operands_read_the_original_values() -> TestResult {
         regs.write_gpr(1, lhs);
 
         let instruction = addi(kind, RoundingMode::None, false, rd, rs1, imm)?;
-        let result = execute(&instruction, &mut regs, &Memory::new());
+        let result = execute(&instruction, &mut regs, &mut Memory::new());
 
         assert!(result.is_ok(), "{kind:?} addi r{rd}, r{rs1} failed");
         assert_eq!(
@@ -124,7 +124,7 @@ fn s64_addition_wraps_or_saturates() -> TestResult {
         regs.write_gpr(2, rhs_bits);
 
         let instruction = add(Type::S64, RoundingMode::None, sat, 3, 1, 2)?;
-        let result = execute(&instruction, &mut regs, &Memory::new());
+        let result = execute(&instruction, &mut regs, &mut Memory::new());
 
         assert!(result.is_ok(), "{lhs} + {rhs} (sat {sat}) failed");
         assert_eq!(
@@ -153,7 +153,7 @@ fn u64_addition_wraps_or_saturates() -> TestResult {
         regs.write_gpr(2, rhs);
 
         let instruction = add(Type::U64, RoundingMode::None, sat, 3, 1, 2)?;
-        let result = execute(&instruction, &mut regs, &Memory::new());
+        let result = execute(&instruction, &mut regs, &mut Memory::new());
 
         assert!(result.is_ok(), "{lhs:#x} + {rhs:#x} (sat {sat}) failed");
         assert_eq!(
@@ -182,7 +182,7 @@ fn u64_immediate_zero_extends_and_wraps_or_saturates() -> TestResult {
         regs.write_gpr(1, lhs);
 
         let instruction = addi(Type::U64, RoundingMode::None, sat, 3, 1, imm)?;
-        let result = execute(&instruction, &mut regs, &Memory::new());
+        let result = execute(&instruction, &mut regs, &mut Memory::new());
 
         assert!(result.is_ok(), "{lhs:#x} + {imm:#x} (sat {sat}) failed");
         assert_eq!(
@@ -212,7 +212,7 @@ fn s64_immediate_sign_extends_and_wraps_or_saturates() -> TestResult {
         regs.write_gpr(1, u64::from_ne_bytes(lhs.to_ne_bytes()));
 
         let instruction = addi(Type::S64, RoundingMode::None, sat, 3, 1, imm)?;
-        let result = execute(&instruction, &mut regs, &Memory::new());
+        let result = execute(&instruction, &mut regs, &mut Memory::new());
 
         assert!(result.is_ok(), "{lhs} + {imm:#x} (sat {sat}) failed");
         assert_eq!(
@@ -237,7 +237,7 @@ fn add_result(
     regs.write_gpr(2, rhs);
 
     let instruction = add(kind, RoundingMode::None, sat, 3, 1, 2)?;
-    let result = execute(&instruction, &mut regs, &Memory::new());
+    let result = execute(&instruction, &mut regs, &mut Memory::new());
 
     assert!(
         result.is_ok(),
@@ -258,7 +258,7 @@ fn addi_result(
     regs.write_gpr(1, lhs);
 
     let instruction = addi(kind, RoundingMode::None, sat, 3, 1, imm)?;
-    let result = execute(&instruction, &mut regs, &Memory::new());
+    let result = execute(&instruction, &mut regs, &mut Memory::new());
 
     assert!(
         result.is_ok(),

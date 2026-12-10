@@ -80,7 +80,13 @@ fn offset_field_encodes_signed_24bit_bounds() -> TestResult {
 fn every_space_width_cache_and_extension_round_trips() -> TestResult {
     for space in AddressSpace::ALL.iter().copied() {
         for width in AccessWidth::ALL.iter().copied() {
-            for cache in CachePolicy::ALL.iter().copied() {
+            for cache in [
+                CachePolicy::Ca,
+                CachePolicy::Cg,
+                CachePolicy::Cs,
+                CachePolicy::Lu,
+                CachePolicy::Cv,
+            ] {
                 for ext in Extension::ALL.iter().copied() {
                     let built = load(LoadFields {
                         space,
@@ -93,6 +99,32 @@ fn every_space_width_cache_and_extension_round_trips() -> TestResult {
                 }
             }
         }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn load_rejects_store_only_cache_policies() -> TestResult {
+    let load_spec = spec("load")?;
+    let base_word = load(FULL)?.word();
+    let cache_mask = load_spec
+        .field("cache")
+        .ok_or("missing cache field")?
+        .mask();
+
+    for policy in [CachePolicy::Wb, CachePolicy::Wt] {
+        assert_eq!(
+            load_spec.builder().set("cache", Value::Cache(policy)).err(),
+            Some(Error::UnsupportedValue("cache".to_owned()))
+        );
+
+        let word = (base_word & !cache_mask) | (policy.code() << 47);
+        assert_eq!(decode(word), Err(Error::InvalidEncoding));
+        assert_eq!(
+            Instruction::new(load_spec, word),
+            Err(Error::InvalidEncoding)
+        );
     }
 
     Ok(())

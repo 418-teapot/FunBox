@@ -10,14 +10,22 @@ pub struct MemoryRegionArg {
     pub file: PathBuf,
 }
 
+pub struct DumpRegionArg {
+    pub space: AddressSpace,
+    pub address: u64,
+    pub size: usize,
+    pub file: PathBuf,
+}
+
 pub struct Arguments {
     pub input: PathBuf,
     pub output: PathBuf,
     pub memory: Vec<MemoryRegionArg>,
+    pub dumps: Vec<DumpRegionArg>,
 }
 
-/// Reads the input file, output file, and optional `--mem` regions the command
-/// was given, which its usage line `usage` states.
+/// Reads the input file, output file, and optional `--mem` and `--dump-mem`
+/// regions the command was given, which its usage line `usage` states.
 ///
 /// # Errors
 ///
@@ -26,6 +34,7 @@ pub fn read(usage: &str) -> Result<Arguments, String> {
     let mut input = None;
     let mut output = None;
     let mut memory = Vec::new();
+    let mut dumps = Vec::new();
     let mut arguments = env::args_os().skip(1);
 
     while let Some(argument) = arguments.next() {
@@ -43,6 +52,12 @@ pub fn read(usage: &str) -> Result<Arguments, String> {
             };
 
             memory.push(parse_memory(&spec)?);
+        } else if argument == "--dump-mem" {
+            let Some(spec) = arguments.next() else {
+                return Err(usage.to_owned());
+            };
+
+            dumps.push(parse_dump(&spec)?);
         } else if argument
             .to_str()
             .is_some_and(|argument| argument.starts_with('-'))
@@ -64,34 +79,53 @@ pub fn read(usage: &str) -> Result<Arguments, String> {
         input,
         output,
         memory,
+        dumps,
     })
 }
 
-fn parse_memory(spec: &OsStr) -> Result<MemoryRegionArg, String> {
+fn split_spec<'a>(
+    spec: &'a OsStr,
+    flag: &str,
+    expected: &str,
+) -> Result<(&'a str, &'a str, &'a str), String> {
     let Some(text) = spec.to_str() else {
-        return Err(format!("invalid --mem specification {spec:?}"));
+        return Err(format!("invalid {flag} specification {spec:?}"));
     };
     let Some((location, file)) = text.split_once('=') else {
         return Err(format!(
-            "invalid --mem specification {text:?}: expected space:address=file"
+            "invalid {flag} specification {text:?}: expected {expected}"
         ));
     };
 
     if file.is_empty() {
         return Err(format!(
-            "invalid --mem specification {text:?}: missing file path"
+            "invalid {flag} specification {text:?}: missing file path"
         ));
     }
 
+    Ok((text, location, file))
+}
+
+fn parse_space(
+    flag: &str,
+    text: &str,
+    space_name: &str,
+) -> Result<AddressSpace, String> {
+    AddressSpace::from_name(space_name).ok_or_else(|| {
+        format!("unknown address space {space_name:?} in {flag} {text:?}")
+    })
+}
+
+fn parse_memory(spec: &OsStr) -> Result<MemoryRegionArg, String> {
+    let (text, location, file) =
+        split_spec(spec, "--mem", "space:address=file")?;
     let Some((space_name, addr_text)) = location.split_once(':') else {
         return Err(format!(
             "invalid --mem specification {text:?}: expected space:address=file"
         ));
     };
-    let space = AddressSpace::from_name(space_name).ok_or_else(|| {
-        format!("unknown address space {space_name:?} in --mem {text:?}")
-    })?;
-    let address = parse_address(addr_text).ok_or_else(|| {
+    let space = parse_space("--mem", text, space_name)?;
+    let address = parse_u64(addr_text).ok_or_else(|| {
         format!("invalid address {addr_text:?} in --mem {text:?}")
     })?;
 
@@ -102,7 +136,36 @@ fn parse_memory(spec: &OsStr) -> Result<MemoryRegionArg, String> {
     })
 }
 
-fn parse_address(text: &str) -> Option<u64> {
+fn parse_dump(spec: &OsStr) -> Result<DumpRegionArg, String> {
+    let (text, location, file) =
+        split_spec(spec, "--dump-mem", "space:address:size=file")?;
+    let mut parts = location.split(':');
+    let (Some(space_name), Some(addr_text), Some(size_text), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(format!(
+            "invalid --dump-mem specification {text:?}: expected space:address:size=file"
+        ));
+    };
+    let space = parse_space("--dump-mem", text, space_name)?;
+    let address = parse_u64(addr_text).ok_or_else(|| {
+        format!("invalid address {addr_text:?} in --dump-mem {text:?}")
+    })?;
+    let size = parse_u64(size_text)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| {
+            format!("invalid size {size_text:?} in --dump-mem {text:?}")
+        })?;
+
+    Ok(DumpRegionArg {
+        space,
+        address,
+        size,
+        file: PathBuf::from(file),
+    })
+}
+
+fn parse_u64(text: &str) -> Option<u64> {
     let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
 
     if let Some(digits) = hex {

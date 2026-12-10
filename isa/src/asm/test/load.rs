@@ -333,3 +333,20 @@ fn invalid_load_addresses_report_column() -> TestResult {
 
     Ok(())
 }
+
+#[test]
+fn load_rejects_store_only_cache_policies_in_assembly() -> TestResult {
+    for (source, column, policy) in [
+        ("@p0 load.gpr.global.s32.wb r1, [r2+4]", 25, "wb"),
+        ("@p0 load.gpr.global.s32.wt r1, [r2+4]", 25, "wt"),
+    ] {
+        assert_error(
+            source,
+            1,
+            column,
+            &Kind::UnsupportedCache(policy.to_owned()),
+        )?;
+    }
+
+    Ok(())
+}

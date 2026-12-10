@@ -6,7 +6,7 @@ use crate::value::offset_bounds;
 use crate::{
     AccessWidth, AddressSpace, CachePolicy, ElementKind, ElementSpec,
     Extension, FieldKind, FieldSpec, GPR_COUNT, Instruction, InstructionSpec,
-    PREDICATE_TRUE, RoundingMode, Type, Value, WordBuilder,
+    Operation, PREDICATE_TRUE, RoundingMode, Type, Value, WordBuilder,
 };
 
 use super::cursor::Cursor;
@@ -169,7 +169,8 @@ impl Template {
                 Piece::Blank => cursor.skip_blanks(),
                 Piece::Name => read_literal(cursor, self.spec.name)?,
                 Piece::Field(field) => {
-                    let value = read_modifier(cursor, field)?;
+                    let value =
+                        read_modifier(cursor, self.spec.operation, field)?;
                     builder = set(builder, field.name, value)?;
                 }
                 Piece::Element(element) => {
@@ -280,7 +281,12 @@ impl Template {
                     };
 
                     if index < self.split {
-                        write_modifier(&mut text, field, value);
+                        write_modifier(
+                            &mut text,
+                            self.spec.operation,
+                            field,
+                            value,
+                        );
                     } else {
                         write_operand(&mut text, value);
                     }
@@ -511,12 +517,13 @@ fn read_literal(
 
 fn read_modifier(
     cursor: &mut Cursor<'_>,
+    operation: Operation,
     field: &'static FieldSpec,
 ) -> Result<Value, Mismatch> {
     match field.kind {
         FieldKind::Predicate => read_predicate(cursor),
-        FieldKind::Space => read_space(cursor),
-        FieldKind::Cache => Ok(read_cache(cursor)),
+        FieldKind::Space => read_space(cursor, operation),
+        FieldKind::Cache => read_cache(cursor, operation),
         FieldKind::Type => read_type(cursor),
         FieldKind::Rounding | FieldKind::Bool => {
             Ok(read_optional(cursor, field))
@@ -550,7 +557,10 @@ fn read_type(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
         .ok_or_else(|| (start, SourceErrorKind::UnknownType(name.to_owned())))
 }
 
-fn read_space(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
+fn read_space(
+    cursor: &mut Cursor<'_>,
+    operation: Operation,
+) -> Result<Value, Mismatch> {
     let start = cursor.pos();
     let name = cursor.take_while(is_name_char);
 
@@ -561,26 +571,52 @@ fn read_space(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
         ));
     }
 
-    AddressSpace::from_name(name)
-        .map(Value::Space)
-        .ok_or_else(|| (start, SourceErrorKind::UnknownSpace(name.to_owned())))
+    let space = AddressSpace::from_name(name).ok_or_else(|| {
+        (start, SourceErrorKind::UnknownSpace(name.to_owned()))
+    })?;
+
+    if !space.supports(operation) {
+        return Err((
+            start,
+            SourceErrorKind::UnsupportedSpace(name.to_owned()),
+        ));
+    }
+
+    Ok(Value::Space(space))
 }
 
-fn read_cache(cursor: &mut Cursor<'_>) -> Value {
+fn read_cache(
+    cursor: &mut Cursor<'_>,
+    operation: Operation,
+) -> Result<Value, Mismatch> {
+    let default = CachePolicy::default_for(operation).ok_or_else(|| {
+        (
+            cursor.pos(),
+            SourceErrorKind::Expected("a cache policy".to_owned()),
+        )
+    })?;
     let mut probe = cursor.clone();
 
     if !probe.eat(".") {
-        return Value::Cache(CachePolicy::Ca);
+        return Ok(Value::Cache(default));
     }
 
+    let name_start = probe.pos();
     let name = probe.take_while(is_name_char);
     let Some(policy) = CachePolicy::from_name(name) else {
-        return Value::Cache(CachePolicy::Ca);
+        return Ok(Value::Cache(default));
     };
+
+    if !policy.supports(operation) {
+        return Err((
+            name_start,
+            SourceErrorKind::UnsupportedCache(name.to_owned()),
+        ));
+    }
 
     *cursor = probe;
 
-    Value::Cache(policy)
+    Ok(Value::Cache(policy))
 }
 
 fn read_optional(cursor: &mut Cursor<'_>, field: &'static FieldSpec) -> Value {
@@ -813,12 +849,11 @@ fn read_element(
     match element.kind {
         ElementKind::AccessType { width, extension } => {
             let (width_val, ext_val) = read_access_type(cursor)?;
+            let builder = set(builder, width, Value::Width(width_val))?;
 
-            set(
-                set(builder, width, Value::Width(width_val))?,
-                extension,
-                Value::Extension(ext_val),
-            )
+            extension.map_or(Ok(builder), |ext_field| {
+                set(builder, ext_field, Value::Extension(ext_val))
+            })
         }
         ElementKind::Address { base, offset } => {
             let bits = spec.field(offset).map_or(0, FieldSpec::width);
@@ -994,7 +1029,12 @@ fn set(
         .map_err(|error| (0, SourceErrorKind::Encoding(error)))
 }
 
-fn write_modifier(text: &mut String, field: &FieldSpec, value: Value) {
+fn write_modifier(
+    text: &mut String,
+    operation: Operation,
+    field: &FieldSpec,
+    value: Value,
+) {
     match (field.kind, value) {
         (FieldKind::Type, Value::Type(kind)) => text.push_str(kind.name()),
         (FieldKind::Space, Value::Space(space)) => text.push_str(space.name()),
@@ -1002,7 +1042,7 @@ fn write_modifier(text: &mut String, field: &FieldSpec, value: Value) {
             write_predicate(text, index);
         }
         (FieldKind::Cache, Value::Cache(policy))
-            if policy != CachePolicy::Ca =>
+            if CachePolicy::default_for(operation) != Some(policy) =>
         {
             text.push('.');
             text.push_str(policy.name());
@@ -1028,14 +1068,17 @@ fn write_element(
 ) {
     match element.kind {
         ElementKind::AccessType { width, extension } => {
-            let (Some(width), Some(extension)) = (
-                instruction.width_of(width),
-                instruction.extension_of(extension),
-            ) else {
+            let Some(width) = instruction.width_of(width) else {
                 return;
             };
+            let ext =
+                extension.and_then(|field| instruction.extension_of(field));
 
-            text.push(if extension == Extension::Sign {
+            if extension.is_some() && ext.is_none() {
+                return;
+            }
+
+            text.push(if ext == Some(Extension::Sign) {
                 's'
             } else {
                 'u'

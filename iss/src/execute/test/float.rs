@@ -60,7 +60,7 @@ fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() -> TestResul
             reference.write_gpr(2, 7);
 
             let instruction = build(kind, RoundingMode::None)?;
-            let result = execute(&instruction, &mut regs, &Memory::new());
+            let result = execute(&instruction, &mut regs, &mut Memory::new());
 
             assert_eq!(
                 result,
@@ -90,7 +90,7 @@ fn rounded_add(
     regs.write_gpr(2, rhs);
 
     let instruction = add(kind, rounding, sat, 3, 1, 2)?;
-    let result = execute(&instruction, &mut regs, &Memory::new());
+    let result = execute(&instruction, &mut regs, &mut Memory::new());
 
     assert!(
         result.is_ok(),
@@ -112,7 +112,7 @@ fn rounded_addi(
     regs.write_gpr(1, lhs);
 
     let instruction = addi(kind, rounding, sat, 3, 1, imm)?;
-    let result = execute(&instruction, &mut regs, &Memory::new());
+    let result = execute(&instruction, &mut regs, &mut Memory::new());
 
     assert!(
         result.is_ok(),

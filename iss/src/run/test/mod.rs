@@ -2,7 +2,7 @@ use super::{Runner, Step, Writeback};
 use crate::execute::ExecuteError;
 use crate::memory::{Memory, MemoryAccess, MemoryOp};
 use crate::regs::Regs;
-use isa::test_utils::{LoadFields, add, addi, load};
+use isa::test_utils::{LoadFields, StoreFields, add, addi, load, store};
 use isa::{
     AccessWidth, AddressSpace, CachePolicy, Extension, PREDICATE_TRUE,
     RoundingMode, Type,
@@ -195,6 +195,112 @@ fn runner_with_memory_executes_loads_and_records_memory_access() -> TestResult {
         })
     );
     assert_eq!(runner.regs().read_gpr(0), 0);
+
+    Ok(())
+}
+
+#[test]
+fn runner_executes_stores_and_reads_back_mutated_memory() -> TestResult {
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0x1000, &[0; 8])?;
+
+    let mut runner = Runner::with_memory(memory);
+    let set_base = addi(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
+    let set_val =
+        addi(Type::U64, RoundingMode::None, false, 2, 0, 0x1234_5678)?;
+    let st_w16 = store(StoreFields {
+        space: AddressSpace::Global,
+        width: AccessWidth::W16,
+        cache: CachePolicy::Wt,
+        pred: PREDICATE_TRUE,
+        base: 1,
+        rs: 2,
+        offset: 4,
+    })?;
+    let st_skipped = store(StoreFields {
+        space: AddressSpace::Global,
+        width: AccessWidth::W32,
+        cache: CachePolicy::Wb,
+        pred: 0,
+        base: 1,
+        rs: 2,
+        offset: 99,
+    })?;
+    let ld_back = load(LoadFields {
+        space: AddressSpace::Global,
+        width: AccessWidth::W16,
+        cache: CachePolicy::Ca,
+        pred: PREDICATE_TRUE,
+        rd: 3,
+        base: 1,
+        ext: Extension::Zero,
+        offset: 4,
+    })?;
+
+    runner.step(&set_base)?;
+    runner.step(&set_val)?;
+
+    let s2 = runner.step(&st_w16)?;
+    assert_eq!(s2.writeback, None);
+    assert_eq!(
+        s2.memory,
+        Some(MemoryAccess {
+            op: MemoryOp::Write,
+            space: AddressSpace::Global,
+            address: 0x1004,
+            width: AccessWidth::W16,
+            value: 0x5678,
+            cache: CachePolicy::Wt,
+        })
+    );
+
+    let s3 = runner.step(&st_skipped)?;
+    assert_eq!(s3.writeback, None);
+    assert_eq!(s3.memory, None);
+
+    let s4 = runner.step(&ld_back)?;
+    assert_eq!(s4.writeback, Some(writeback(3, 0x5678)));
+    assert_eq!(
+        runner
+            .memory()
+            .read_bytes(AddressSpace::Global, 0x1000, 8)?,
+        vec![0x00, 0x00, 0x00, 0x00, 0x78, 0x56, 0x00, 0x00]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn failing_store_step_leaves_state_unchanged() -> TestResult {
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0x1000, &[0xaa, 0xbb, 0xcc])?;
+
+    let mut runner = Runner::with_memory(memory.clone());
+    let set_base = addi(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
+    runner.step(&set_base)?;
+
+    let bad_store = store(StoreFields {
+        space: AddressSpace::Global,
+        width: AccessWidth::W32,
+        cache: CachePolicy::Wb,
+        pred: PREDICATE_TRUE,
+        base: 1,
+        rs: 1,
+        offset: 0,
+    })?;
+
+    let before_regs = runner.regs().clone();
+    let error = match runner.step(&bad_store) {
+        Ok(step) => {
+            return Err(format!("step {} was accepted", step.step).into());
+        }
+        Err(error) => error,
+    };
+
+    assert_eq!(error.step, 1);
+    assert_eq!(error.offset, 8);
+    assert_eq!(runner.regs(), &before_regs);
+    assert_eq!(runner.memory(), &memory);
 
     Ok(())
 }

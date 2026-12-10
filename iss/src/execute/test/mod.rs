@@ -1,6 +1,7 @@
 mod float;
 mod integer;
 mod load;
+mod store;
 
 use isa::test_utils::{add, addi};
 use isa::{RoundingMode, Type};
@@ -41,7 +42,7 @@ fn bool_never_adds() -> TestResult {
             [("add", register_form), ("addi", immediate_form)]
         {
             assert_eq!(
-                execute(&instruction, &mut regs, &Memory::new()),
+                execute(&instruction, &mut regs, &mut Memory::new()),
                 Err(ExecuteError::UnsupportedType(Type::Bool)),
                 "{form} with {rounding:?} was accepted"
             );

@@ -25,7 +25,7 @@ fn predicated_false_load_short_circuits_without_address_or_memory_checks()
     regs.write_gpr(2, u64::MAX);
     regs.write_gpr(3, 0xdead_beef_cafe_babe);
     let reference = regs.clone();
-    let memory = Memory::new();
+    let mut memory = Memory::new();
 
     // A false predicate skips overflowing and unmapped loads without error.
     let instruction = load(LoadFields {
@@ -35,7 +35,7 @@ fn predicated_false_load_short_circuits_without_address_or_memory_checks()
     })?;
 
     assert_eq!(
-        execute(&instruction, &mut regs, &memory)?,
+        execute(&instruction, &mut regs, &mut memory)?,
         Effect {
             writeback: None,
             memory: None,
@@ -55,7 +55,7 @@ fn predicated_false_load_short_circuits_without_address_or_memory_checks()
     })?;
 
     assert_eq!(
-        execute(&unaligned_inst, &mut regs2, &memory)?,
+        execute(&unaligned_inst, &mut regs2, &mut memory)?,
         Effect {
             writeback: None,
             memory: None,
@@ -144,7 +144,7 @@ fn load_widens_zero_and_sign_and_records_raw_memory_value() -> TestResult {
             ..base_fields()
         })?;
 
-        let effect = execute(&instruction, &mut regs, &memory)?;
+        let effect = execute(&instruction, &mut regs, &mut memory)?;
         assert_eq!(
             effect,
             Effect {
@@ -179,9 +179,17 @@ fn load_supports_all_spaces_cache_policies_offsets_and_base_aliasing()
     memory.load(AddressSpace::Shared, 0x1_0000_0000 - 8_388_608, &[0x11; 4])?;
     memory.load(AddressSpace::Shared, 0x1_0000_0000 + 8_388_607, &[0x22])?;
 
+    let load_caches = [
+        CachePolicy::Ca,
+        CachePolicy::Cg,
+        CachePolicy::Cs,
+        CachePolicy::Lu,
+        CachePolicy::Cv,
+    ];
+
     for (idx, (&space, &cache)) in AddressSpace::ALL
         .iter()
-        .zip(CachePolicy::ALL.iter().cycle())
+        .zip(load_caches.iter().cycle())
         .enumerate()
     {
         let mut regs = Regs::RESET;
@@ -195,7 +203,7 @@ fn load_supports_all_spaces_cache_policies_offsets_and_base_aliasing()
             ..base_fields()
         })?;
         let expected = u64::try_from(idx + 0x10)?;
-        let effect = execute(&instruction, &mut regs, &memory)?;
+        let effect = execute(&instruction, &mut regs, &mut memory)?;
         assert_eq!(
             effect,
             Effect {
@@ -225,7 +233,7 @@ fn load_supports_all_spaces_cache_policies_offsets_and_base_aliasing()
         ..base_fields()
     })?;
     assert_eq!(
-        execute(&min_off, &mut regs, &memory)?.writeback,
+        execute(&min_off, &mut regs, &mut memory)?.writeback,
         Some(Writeback {
             register: 3,
             value: 0x1111_1111,
@@ -239,7 +247,7 @@ fn load_supports_all_spaces_cache_policies_offsets_and_base_aliasing()
         ..base_fields()
     })?;
     assert_eq!(
-        execute(&max_off, &mut regs, &memory)?.writeback,
+        execute(&max_off, &mut regs, &mut memory)?.writeback,
         Some(Writeback {
             register: 3,
             value: 0x22,
@@ -263,7 +271,7 @@ fn load_to_r0_performs_memory_read_and_drops_writeback() -> TestResult {
         ..base_fields()
     })?;
 
-    let effect = execute(&instruction, &mut regs, &memory)?;
+    let effect = execute(&instruction, &mut regs, &mut memory)?;
     assert_eq!(
         effect,
         Effect {
@@ -288,7 +296,7 @@ fn load_to_r0_performs_memory_read_and_drops_writeback() -> TestResult {
         ..base_fields()
     })?;
     assert_eq!(
-        execute(&unmapped, &mut regs, &memory),
+        execute(&unmapped, &mut regs, &mut memory),
         Err(ExecuteError::Memory(MemoryError::Unmapped {
             space: AddressSpace::Local,
             address: 0x2008,
@@ -316,7 +324,7 @@ fn failing_load_leaves_registers_unchanged() -> TestResult {
             ..base_fields()
         })?;
         assert_eq!(
-            execute(&instruction, &mut regs, &memory),
+            execute(&instruction, &mut regs, &mut memory),
             Err(ExecuteError::AddressOverflow { base, offset })
         );
         assert_eq!(regs, reference);
@@ -329,7 +337,7 @@ fn failing_load_leaves_registers_unchanged() -> TestResult {
     let reference = regs.clone();
     let unaligned = load(base_fields())?;
     assert_eq!(
-        execute(&unaligned, &mut regs, &memory),
+        execute(&unaligned, &mut regs, &mut memory),
         Err(ExecuteError::Memory(MemoryError::Unaligned {
             space: AddressSpace::Global,
             address: 0x1001,
@@ -345,7 +353,7 @@ fn failing_load_leaves_registers_unchanged() -> TestResult {
     let reference = regs.clone();
     let unmapped = load(base_fields())?;
     assert_eq!(
-        execute(&unmapped, &mut regs, &memory),
+        execute(&unmapped, &mut regs, &mut memory),
         Err(ExecuteError::Memory(MemoryError::Unmapped {
             space: AddressSpace::Global,
             address: 0x2000,

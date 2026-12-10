@@ -18,6 +18,7 @@ const TYPE: &str = "type";
 const ROUNDING: &str = "rounding";
 const SAT: &str = "sat";
 const RD: &str = "rd";
+const RS: &str = "rs";
 const RS1: &str = "rs1";
 const RS2: &str = "rs2";
 const IMM: &str = "imm";
@@ -111,7 +112,8 @@ impl std::error::Error for ExecuteError {
 /// Integer arithmetic types ignore `rounding`; `sat` applies to integer and
 /// floating-point types alike. A floating-point instruction needs a rounding
 /// mode. A `load` instruction is guarded by its predicate and reads `memory`
-/// without mutating it.
+/// without mutating it. A `store` instruction is guarded by its predicate and
+/// writes to `memory`.
 ///
 /// # Panics
 ///
@@ -122,15 +124,16 @@ impl std::error::Error for ExecuteError {
 ///
 /// Returns [`ExecuteError`] when the instruction cannot be executed (invalid
 /// rounding mode, unsupported type, missing field, address overflow, or memory
-/// error); `regs` is left unchanged.
+/// error); `regs` and `memory` are left unchanged.
 pub fn execute(
     instruction: &Instruction,
     regs: &mut Regs,
-    memory: &Memory,
+    memory: &mut Memory,
 ) -> Result<Effect, ExecuteError> {
     match instruction.spec().operation {
         Operation::Add | Operation::Addi => execute_add(instruction, regs),
         Operation::Load => execute_load(instruction, regs, memory),
+        Operation::Store => execute_store(instruction, regs, memory),
     }
 }
 
@@ -170,7 +173,9 @@ fn execute_add(
                 .immediate_of(IMM)
                 .ok_or(ExecuteError::MissingField(IMM))?,
         ),
-        Operation::Load => return Err(ExecuteError::MissingField(TYPE)),
+        Operation::Load | Operation::Store => {
+            return Err(ExecuteError::MissingField(TYPE));
+        }
     };
     let value = add(kind, rounding, lhs, rhs, sat)?;
 
@@ -218,10 +223,7 @@ fn execute_load(
         .offset_of(OFFSET)
         .ok_or(ExecuteError::MissingField(OFFSET))?;
 
-    let base = regs.read_gpr(base_reg);
-    let address = base
-        .checked_add_signed(i64::from(offset))
-        .ok_or(ExecuteError::AddressOverflow { base, offset })?;
+    let address = effective_address(regs, base_reg, offset)?;
 
     let raw = memory.read(space, address, width)?;
     let widened = widen(raw, width, ext);
@@ -237,6 +239,79 @@ fn execute_load(
             cache,
         }),
     })
+}
+
+fn execute_store(
+    instruction: &Instruction,
+    regs: &Regs,
+    memory: &mut Memory,
+) -> Result<Effect, ExecuteError> {
+    let pred = instruction
+        .predicate_of(PRED)
+        .ok_or(ExecuteError::MissingField(PRED))?;
+
+    if !regs.read_predicate(pred) {
+        return Ok(Effect {
+            writeback: None,
+            memory: None,
+        });
+    }
+
+    let space = instruction
+        .space_of(SPACE)
+        .ok_or(ExecuteError::MissingField(SPACE))?;
+    let width = instruction
+        .width_of(WIDTH_FIELD)
+        .ok_or(ExecuteError::MissingField(WIDTH_FIELD))?;
+    let cache = instruction
+        .cache_of(CACHE)
+        .ok_or(ExecuteError::MissingField(CACHE))?;
+    let base_reg = instruction
+        .gpr_of(BASE)
+        .ok_or(ExecuteError::MissingField(BASE))?;
+    let rs = instruction
+        .gpr_of(RS)
+        .ok_or(ExecuteError::MissingField(RS))?;
+    let offset = instruction
+        .offset_of(OFFSET)
+        .ok_or(ExecuteError::MissingField(OFFSET))?;
+
+    let address = effective_address(regs, base_reg, offset)?;
+    let value = truncate(regs.read_gpr(rs), width);
+
+    memory.write(space, address, width, value)?;
+
+    Ok(Effect {
+        writeback: None,
+        memory: Some(MemoryAccess {
+            op: MemoryOp::Write,
+            space,
+            address,
+            width,
+            value,
+            cache,
+        }),
+    })
+}
+
+fn effective_address(
+    regs: &Regs,
+    base_reg: usize,
+    offset: i32,
+) -> Result<u64, ExecuteError> {
+    let base = regs.read_gpr(base_reg);
+
+    base.checked_add_signed(i64::from(offset))
+        .ok_or(ExecuteError::AddressOverflow { base, offset })
+}
+
+const fn truncate(value: u64, width: AccessWidth) -> u64 {
+    match width {
+        AccessWidth::W8 => value & 0xff,
+        AccessWidth::W16 => value & 0xffff,
+        AccessWidth::W32 => value & 0xffff_ffff,
+        AccessWidth::W64 => value,
+    }
 }
 
 const fn write_gpr_effect(

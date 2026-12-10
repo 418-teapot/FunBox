@@ -1,5 +1,6 @@
 //! Memory field values of the ISA.
 
+use crate::Operation;
 use crate::instruction::format::width_mask;
 
 /// Address space of a memory instruction.
@@ -85,6 +86,25 @@ impl AddressSpace {
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|space| space.name() == name)
     }
+
+    /// Whether memory in this space is writable.
+    #[must_use]
+    pub const fn is_writable(self) -> bool {
+        matches!(
+            self,
+            Self::Generic | Self::Global | Self::Shared | Self::Local
+        )
+    }
+
+    /// Whether `operation` supports accesses in this address space.
+    #[must_use]
+    pub const fn supports(self, operation: Operation) -> bool {
+        match operation {
+            Operation::Load => true,
+            Operation::Store => self.is_writable(),
+            Operation::Add | Operation::Addi => false,
+        }
+    }
 }
 
 /// Access width of a memory instruction.
@@ -158,25 +178,36 @@ impl AccessWidth {
     }
 }
 
-/// Cache policy of a load.
+/// Cache policy of a memory instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CachePolicy {
-    /// The `ca` policy.
+    /// The `ca` policy (cache at all levels).
     Ca,
-    /// The `cg` policy.
+    /// The `cg` policy (cache at global level).
     Cg,
-    /// The `cs` policy.
+    /// The `cs` policy (cache streaming).
     Cs,
-    /// The `lu` policy.
+    /// The `lu` policy (last use).
     Lu,
-    /// The `cv` policy.
+    /// The `cv` policy (don't cache and fetch again).
     Cv,
+    /// The `wb` policy (cache write-back at all coherent levels).
+    Wb,
+    /// The `wt` policy (cache write-through to global memory).
+    Wt,
 }
 
 impl CachePolicy {
     /// Every cache policy of the ISA, in the order of their codes.
-    pub const ALL: &[Self] =
-        &[Self::Ca, Self::Cg, Self::Cs, Self::Lu, Self::Cv];
+    pub const ALL: &[Self] = &[
+        Self::Ca,
+        Self::Cg,
+        Self::Cs,
+        Self::Lu,
+        Self::Cv,
+        Self::Wb,
+        Self::Wt,
+    ];
 
     /// The code the cache field of a word carries for this policy.
     #[must_use]
@@ -187,6 +218,8 @@ impl CachePolicy {
             Self::Cs => 2,
             Self::Lu => 3,
             Self::Cv => 4,
+            Self::Wb => 5,
+            Self::Wt => 6,
         }
     }
 
@@ -200,6 +233,8 @@ impl CachePolicy {
             2 => Self::Cs,
             3 => Self::Lu,
             4 => Self::Cv,
+            5 => Self::Wb,
+            6 => Self::Wt,
             _ => return None,
         })
     }
@@ -213,6 +248,8 @@ impl CachePolicy {
             Self::Cs => "cs",
             Self::Lu => "lu",
             Self::Cv => "cv",
+            Self::Wb => "wb",
+            Self::Wt => "wt",
         }
     }
 
@@ -223,6 +260,31 @@ impl CachePolicy {
             .iter()
             .copied()
             .find(|policy| policy.name() == name)
+    }
+
+    /// Whether `operation` supports this cache policy.
+    #[must_use]
+    pub const fn supports(self, operation: Operation) -> bool {
+        match operation {
+            Operation::Load => matches!(
+                self,
+                Self::Ca | Self::Cg | Self::Cs | Self::Lu | Self::Cv
+            ),
+            Operation::Store => {
+                matches!(self, Self::Wb | Self::Cg | Self::Cs | Self::Wt)
+            }
+            Operation::Add | Operation::Addi => false,
+        }
+    }
+
+    /// The default cache policy for `operation`, if any.
+    #[must_use]
+    pub const fn default_for(operation: Operation) -> Option<Self> {
+        match operation {
+            Operation::Load => Some(Self::Ca),
+            Operation::Store => Some(Self::Wb),
+            Operation::Add | Operation::Addi => None,
+        }
     }
 }
 

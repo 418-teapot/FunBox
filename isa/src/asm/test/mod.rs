@@ -1,4 +1,5 @@
 mod load;
+mod store;
 mod template;
 
 use crate::asm::{self, SourceErrorKind as Kind};

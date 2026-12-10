@@ -105,7 +105,8 @@ impl Runner {
     /// # Errors
     ///
     /// Returns [`RunError`] when [`execute`] rejects the instruction; the
-    /// register file, the program counter and the step then stay as they were.
+    /// register file, memory, the program counter and the step then stay as
+    /// they were.
     pub fn step(
         &mut self,
         instruction: &Instruction,
@@ -114,7 +115,7 @@ impl Runner {
         let offset = index * WIDTH;
         let pc = self.regs.read_pc();
 
-        let effect = execute(instruction, &mut self.regs, &self.memory)
+        let effect = execute(instruction, &mut self.regs, &mut self.memory)
             .map_err(|source| RunError {
                 step: index,
                 offset,

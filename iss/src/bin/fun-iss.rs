@@ -14,8 +14,7 @@ use serde::ser::{SerializeMap, Serializer};
 
 mod args;
 
-const USAGE: &str =
-    "usage: fun-iss input.bin [--mem space:address=file]... -o trace.jsonl";
+const USAGE: &str = "usage: fun-iss input.bin [--mem space:address=file]... [--dump-mem space:address:size=file]... -o trace.jsonl";
 
 struct MemoryRecord {
     op: &'static str,
@@ -171,6 +170,7 @@ fn run() -> Result<(), String> {
         input,
         output,
         memory: memory_args,
+        dumps,
     } = args::read(USAGE)?;
     let mut memory = Memory::new();
 
@@ -188,18 +188,37 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("cannot read {}: {error}", input.display()))?;
     let instructions = bytecode::decode(&bytes)
         .map_err(|error| format!("{}: {error}", input.display()))?;
-    let trace = trace(&instructions, memory)
+    let (trace, runner) = trace(&instructions, memory)
         .map_err(|error| format!("{}: {error}", input.display()))?;
     let text = jsonl(&trace)?;
+    let mut dump_outputs = Vec::with_capacity(dumps.len());
 
-    fs::write(&output, &text)
-        .map_err(|error| format!("cannot write {}: {error}", output.display()))
+    for dump in dumps {
+        let data = runner
+            .memory()
+            .read_bytes(dump.space, dump.address, dump.size)
+            .map_err(|error| format!("{}: {error}", dump.file.display()))?;
+
+        dump_outputs.push((dump.file, data));
+    }
+
+    fs::write(&output, &text).map_err(|error| {
+        format!("cannot write {}: {error}", output.display())
+    })?;
+
+    for (file, data) in dump_outputs {
+        fs::write(&file, &data).map_err(|error| {
+            format!("cannot write {}: {error}", file.display())
+        })?;
+    }
+
+    Ok(())
 }
 
 fn trace(
     instructions: &[Instruction],
     memory: Memory,
-) -> Result<Vec<Line>, RunError> {
+) -> Result<(Vec<Line>, Runner), RunError> {
     let mut runner = Runner::with_memory(memory);
     let mut trace = Vec::with_capacity(instructions.len() + 1);
 
@@ -209,7 +228,7 @@ fn trace(
 
     trace.push(Line::final_state(runner.regs()));
 
-    Ok(trace)
+    Ok((trace, runner))
 }
 
 fn jsonl(trace: &[Line]) -> Result<String, String> {

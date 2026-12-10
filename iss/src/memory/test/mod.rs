@@ -1,4 +1,4 @@
-use super::{Memory, MemoryError};
+use super::{Memory, MemoryError, MemoryOp};
 use isa::{AccessWidth, AddressSpace};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -222,6 +222,300 @@ fn rejects_unaligned_reads() -> TestResult {
             );
         }
     }
+
+    Ok(())
+}
+
+#[test]
+fn writes_little_endian_values_across_widths_and_truncates() -> TestResult {
+    assert_eq!(MemoryOp::Read.name(), "read");
+    assert_eq!(MemoryOp::Write.name(), "write");
+
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0x1000, &[0; 16])?;
+
+    memory.write(AddressSpace::Global, 0x1000, AccessWidth::W8, 0x1234)?;
+    memory.write(
+        AddressSpace::Global,
+        0x1002,
+        AccessWidth::W16,
+        0xabcd_ef01,
+    )?;
+    memory.write(
+        AddressSpace::Global,
+        0x1004,
+        AccessWidth::W32,
+        0x1122_3344_5566_7788,
+    )?;
+    memory.write(
+        AddressSpace::Global,
+        0x1008,
+        AccessWidth::W64,
+        0x0102_0304_0506_0708,
+    )?;
+
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1000, AccessWidth::W8)?,
+        0x34
+    );
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1001, AccessWidth::W8)?,
+        0x00
+    );
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1002, AccessWidth::W16)?,
+        0xef01
+    );
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1004, AccessWidth::W32)?,
+        0x5566_7788
+    );
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1008, AccessWidth::W64)?,
+        0x0102_0304_0506_0708
+    );
+
+    Ok(())
+}
+
+#[test]
+fn writes_across_adjacent_segments_in_writable_spaces() -> TestResult {
+    for space in [
+        AddressSpace::Generic,
+        AddressSpace::Global,
+        AddressSpace::Shared,
+        AddressSpace::Local,
+    ] {
+        let mut memory = Memory::new();
+        memory.load(space, 0x1000, &[0; 3])?;
+        memory.load(space, 0x1003, &[0])?;
+        memory.load(space, 0x1004, &[0; 4])?;
+
+        memory.write(space, 0x1000, AccessWidth::W64, 0x8877_6655_4433_2211)?;
+        assert_eq!(
+            memory.read(space, 0x1000, AccessWidth::W64)?,
+            0x8877_6655_4433_2211
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn rejects_writes_to_readonly_spaces_and_leaves_memory_unchanged() -> TestResult
+{
+    for space in [AddressSpace::Const, AddressSpace::Param] {
+        let mut memory = Memory::new();
+        memory.load(space, 0x1000, &[0xaa, 0xbb, 0xcc, 0xdd])?;
+
+        let err = memory.write(space, 0x1000, AccessWidth::W32, 0x1122_3344);
+        assert_eq!(
+            err,
+            Err(MemoryError::ReadOnly {
+                space,
+                address: 0x1000,
+                width: AccessWidth::W32,
+            })
+        );
+        if let Err(error) = err {
+            let text = error.to_string();
+            assert!(text.contains("read-only"), "unexpected error: {text}");
+            assert!(text.contains(space.name()), "unexpected error: {text}");
+        }
+
+        // Read-only check takes precedence over alignment and mapping checks.
+        assert_eq!(
+            memory.write(space, 0x2001, AccessWidth::W32, 0),
+            Err(MemoryError::ReadOnly {
+                space,
+                address: 0x2001,
+                width: AccessWidth::W32,
+            })
+        );
+        assert_eq!(memory.read(space, 0x1000, AccessWidth::W32)?, 0xddcc_bbaa);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn rejects_unaligned_writes_and_leaves_memory_unchanged() -> TestResult {
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0x1000, &[0xaa; 16])?;
+
+    for width in [AccessWidth::W16, AccessWidth::W32, AccessWidth::W64] {
+        let bytes = width.bytes() as u64;
+        for offset in 1..bytes {
+            let addr = 0x1000 + offset;
+            let err = memory.write(AddressSpace::Global, addr, width, 0);
+            assert_eq!(
+                err,
+                Err(MemoryError::Unaligned {
+                    space: AddressSpace::Global,
+                    address: addr,
+                    width,
+                })
+            );
+            if let Err(error) = err {
+                assert!(
+                    error.to_string().contains("access"),
+                    "unexpected error: {error}"
+                );
+            }
+        }
+    }
+
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1000, AccessWidth::W64)?,
+        0xaaaa_aaaa_aaaa_aaaa
+    );
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1008, AccessWidth::W64)?,
+        0xaaaa_aaaa_aaaa_aaaa
+    );
+
+    Ok(())
+}
+
+#[test]
+fn unmapped_write_fails_atomically_without_partial_mutation() -> TestResult {
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0x1000, &[0x11, 0x22, 0x33])?;
+    memory.load(AddressSpace::Global, 0x1004, &[0x55, 0x66, 0x77, 0x88])?;
+
+    let err = memory.write(
+        AddressSpace::Global,
+        0x1000,
+        AccessWidth::W64,
+        0xdead_beef_cafe_babe,
+    );
+    assert_eq!(
+        err,
+        Err(MemoryError::Unmapped {
+            space: AddressSpace::Global,
+            address: 0x1000,
+            width: AccessWidth::W64,
+        })
+    );
+    if let Err(error) = err {
+        assert!(
+            error.to_string().contains("access"),
+            "unexpected error: {error}"
+        );
+    }
+
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1000, AccessWidth::W16)?,
+        0x2211
+    );
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1002, AccessWidth::W8)?,
+        0x33
+    );
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1004, AccessWidth::W32)?,
+        0x8877_6655
+    );
+
+    // Mapping up to `u64::MAX` allows writing at the top byte.
+    memory.load(AddressSpace::Global, u64::MAX, &[0x00])?;
+    memory.write(AddressSpace::Global, u64::MAX, AccessWidth::W8, 0xfe)?;
+    assert_eq!(
+        memory.read(AddressSpace::Global, u64::MAX, AccessWidth::W8)?,
+        0xfe
+    );
+
+    Ok(())
+}
+
+#[test]
+fn read_bytes_handles_zero_length_unaligned_and_cross_segment_ranges()
+-> TestResult {
+    let mut memory = Memory::new();
+    assert_eq!(
+        memory.read_bytes(AddressSpace::Global, 0x9999, 0)?,
+        Vec::new()
+    );
+    assert_eq!(
+        memory.read_bytes(AddressSpace::Global, u64::MAX, 0)?,
+        Vec::new()
+    );
+
+    memory.load(AddressSpace::Const, 0x1000, &[0x10, 0x20, 0x30])?;
+    memory.load(AddressSpace::Const, 0x1003, &[0x40, 0x50, 0x60, 0x70])?;
+    assert_eq!(
+        memory.read_bytes(AddressSpace::Const, 0x1001, 5)?,
+        vec![0x20, 0x30, 0x40, 0x50, 0x60]
+    );
+
+    memory.load(AddressSpace::Global, u64::MAX - 1, &[0xaa, 0xbb])?;
+    assert_eq!(
+        memory.read_bytes(AddressSpace::Global, u64::MAX - 1, 2)?,
+        vec![0xaa, 0xbb]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn read_bytes_rejects_overflow_and_unmapped_ranges() -> TestResult {
+    assert_eq!(
+        Memory::new().read_bytes(AddressSpace::Global, 0, usize::MAX),
+        Err(MemoryError::UnmappedRange {
+            space: AddressSpace::Global,
+            address: 0,
+            len: usize::MAX,
+        })
+    );
+
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0, &[0x11, 0x22, 0x33])?;
+    memory.load(AddressSpace::Global, 4, &[0x55, 0x66, 0x77, 0x88])?;
+    memory.load(AddressSpace::Global, 0x1000, &[1, 2, 3])?;
+    memory.load(AddressSpace::Global, 0x1004, &[5, 6, 7, 8])?;
+
+    assert_eq!(
+        memory.read_bytes(AddressSpace::Global, u64::MAX - 1, 3),
+        Err(MemoryError::AddressOverflow {
+            space: AddressSpace::Global,
+            address: u64::MAX - 1,
+            len: 3,
+        })
+    );
+
+    let err = memory.read_bytes(AddressSpace::Global, 0x1000, 8);
+    assert_eq!(
+        err,
+        Err(MemoryError::UnmappedRange {
+            space: AddressSpace::Global,
+            address: 0x1000,
+            len: 8,
+        })
+    );
+    if let Err(error) = err {
+        let text = error.to_string();
+        assert!(text.contains("unmapped"), "unexpected error: {text}");
+        assert!(text.contains("global"), "unexpected error: {text}");
+    }
+
+    assert_eq!(
+        memory.read_bytes(AddressSpace::Global, 0, usize::MAX),
+        Err(MemoryError::UnmappedRange {
+            space: AddressSpace::Global,
+            address: 0,
+            len: usize::MAX,
+        })
+    );
+
+    let huge_tail_len = usize::MAX - 0x1000;
+    assert_eq!(
+        memory.read_bytes(AddressSpace::Global, 0x1000, huge_tail_len),
+        Err(MemoryError::UnmappedRange {
+            space: AddressSpace::Global,
+            address: 0x1000,
+            len: huge_tail_len,
+        })
+    );
 
     Ok(())
 }

@@ -11,7 +11,7 @@ use std::fmt;
 
 use self::error::Error;
 use self::format::{FieldKind, FieldSpec, fits};
-use self::spec::InstructionSpec;
+use self::spec::{InstructionSpec, Operation};
 use crate::value::{
     AccessWidth, AddressSpace, CachePolicy, Extension, RoundingMode, Type,
     Value, offset_code, offset_from_code,
@@ -211,16 +211,22 @@ impl Instruction {
                     check_index(field.read(self.word), PREDICATE_COUNT)?;
                 }
                 FieldKind::Space => {
-                    AddressSpace::from_code(field.read(self.word))
+                    let space = AddressSpace::from_code(field.read(self.word))
                         .ok_or(Error::InvalidEncoding)?;
+                    if !space.supports(self.spec.operation) {
+                        return Err(Error::InvalidEncoding);
+                    }
                 }
                 FieldKind::Width => {
                     AccessWidth::from_code(field.read(self.word))
                         .ok_or(Error::InvalidEncoding)?;
                 }
                 FieldKind::Cache => {
-                    CachePolicy::from_code(field.read(self.word))
+                    let policy = CachePolicy::from_code(field.read(self.word))
                         .ok_or(Error::InvalidEncoding)?;
+                    if !policy.supports(self.spec.operation) {
+                        return Err(Error::InvalidEncoding);
+                    }
                 }
                 FieldKind::Extension => {
                     Extension::from_code(field.read(self.word))
@@ -287,9 +293,11 @@ impl WordBuilder {
     /// ([`Error::UnknownField`]), when the field already holds a value
     /// ([`Error::DuplicateField`]), when `value` has another kind than the
     /// field ([`Error::WrongKind`]), when it is too wide for the bits of the
-    /// field ([`Error::TooWide`]), or when it is the index of a register or a
+    /// field ([`Error::TooWide`]), when it is the index of a register or a
     /// predicate and that index is at or past [`GPR_COUNT`] or
-    /// [`PREDICATE_COUNT`] respectively ([`Error::RegisterOutOfRange`]).
+    /// [`PREDICATE_COUNT`] respectively ([`Error::RegisterOutOfRange`]), or
+    /// when the instruction does not support that value for the field
+    /// ([`Error::UnsupportedValue`]).
     pub fn set(mut self, name: &str, value: Value) -> Result<Self, Error> {
         let Some(index) = self
             .spec
@@ -306,7 +314,7 @@ impl WordBuilder {
         }
 
         let field = &self.spec.format.fields[index];
-        let code = code_of(field, name, value)?;
+        let code = code_of(self.spec.operation, field, name, value)?;
 
         if !fits(code, field.width()) {
             return Err(Error::TooWide(name.to_owned()));
@@ -337,7 +345,12 @@ impl WordBuilder {
     }
 }
 
-fn code_of(field: &FieldSpec, name: &str, value: Value) -> Result<u64, Error> {
+fn code_of(
+    operation: Operation,
+    field: &FieldSpec,
+    name: &str,
+    value: Value,
+) -> Result<u64, Error> {
     let code = match (field.kind, value) {
         (FieldKind::Type, Value::Type(kind)) => kind.code(),
         (FieldKind::Rounding, Value::Rounding(mode)) => mode.code(),
@@ -349,9 +362,19 @@ fn code_of(field: &FieldSpec, name: &str, value: Value) -> Result<u64, Error> {
         (FieldKind::Predicate, Value::Predicate(index)) => {
             checked_code(name, index, PREDICATE_COUNT)?
         }
-        (FieldKind::Space, Value::Space(space)) => space.code(),
+        (FieldKind::Space, Value::Space(space)) => {
+            if !space.supports(operation) {
+                return Err(Error::UnsupportedValue(name.to_owned()));
+            }
+            space.code()
+        }
         (FieldKind::Width, Value::Width(width)) => width.code(),
-        (FieldKind::Cache, Value::Cache(policy)) => policy.code(),
+        (FieldKind::Cache, Value::Cache(policy)) => {
+            if !policy.supports(operation) {
+                return Err(Error::UnsupportedValue(name.to_owned()));
+            }
+            policy.code()
+        }
         (FieldKind::Extension, Value::Extension(extension)) => extension.code(),
         (FieldKind::Offset, Value::Offset(offset)) => {
             offset_code(offset, field.width())

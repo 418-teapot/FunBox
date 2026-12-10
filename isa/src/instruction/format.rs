@@ -108,8 +108,8 @@ pub enum ElementKind {
     AccessType {
         /// The field that carries the access width.
         width: &'static str,
-        /// The field that carries the widening extension.
-        extension: &'static str,
+        /// The field that carries the widening extension, if any.
+        extension: Option<&'static str>,
     },
     /// A memory address.
     Address {
@@ -123,13 +123,21 @@ pub enum ElementKind {
 impl ElementKind {
     /// The fields this element fills in, paired with the [`FieldKind`] of each.
     #[must_use]
-    pub const fn fields(self) -> [(&'static str, FieldKind); 2] {
+    pub fn fields(self) -> Vec<(&'static str, FieldKind)> {
         match self {
-            Self::AccessType { width, extension } => {
-                [(width, FieldKind::Width), (extension, FieldKind::Extension)]
-            }
+            Self::AccessType {
+                width,
+                extension: Some(extension),
+            } => vec![
+                (width, FieldKind::Width),
+                (extension, FieldKind::Extension),
+            ],
+            Self::AccessType {
+                width,
+                extension: None,
+            } => vec![(width, FieldKind::Width)],
             Self::Address { base, offset } => {
-                [(base, FieldKind::Gpr), (offset, FieldKind::Offset)]
+                vec![(base, FieldKind::Gpr), (offset, FieldKind::Offset)]
             }
         }
     }

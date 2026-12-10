@@ -21,8 +21,8 @@
 # CHECK: fun-iss: cannot read {{.*}}missing.bin: {{.*}}
 # CHECK-NEXT: fun-iss: {{.*}}data.bin: global segment 0x0000000000001002..=0x0000000000001005 overlaps an existing segment
 # CHECK-NEXT: fun-iss: {{.*}}data.bin: global segment at 0xfffffffffffffffe of 4 bytes overflows 64-bit address space
-# CHECK-NEXT: fun-iss: {{.*}}unaligned.bin: step 0 at byte offset 0: unaligned 4-byte read in global at 0x0000000000001001
-# CHECK-NEXT: fun-iss: {{.*}}unmapped.bin: step 0 at byte offset 0: unmapped 4-byte read in global at 0x0000000000002000
+# CHECK-NEXT: fun-iss: {{.*}}unaligned.bin: step 0 at byte offset 0: unaligned 4-byte access in global at 0x0000000000001001
+# CHECK-NEXT: fun-iss: {{.*}}unmapped.bin: step 0 at byte offset 0: unmapped 4-byte access in global at 0x0000000000002000
 # CHECK-NEXT: fun-iss: {{.*}}overflow.bin: step 0 at byte offset 0: address overflow computing 0x0000000000000000 + (-1)
 # CHECK-NOT: {{.}}
 # SENTINEL-NOT: {{.}}

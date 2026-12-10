@@ -15,6 +15,10 @@ pub enum SourceErrorKind {
     UnsupportedType(String),
     /// The ISA has no address space of this name.
     UnknownSpace(String),
+    /// The address space is not supported by this instruction.
+    UnsupportedSpace(String),
+    /// The cache policy is not supported by this instruction.
+    UnsupportedCache(String),
     /// The mnemonic carries a modifier that is not accepted here, such as
     /// `.none` or `.false`.
     UnknownModifier(String),
@@ -69,6 +73,18 @@ impl fmt::Display for SourceErrorKind {
             }
             Self::UnknownSpace(name) => {
                 write!(formatter, "the ISA has no address space {name:?}")
+            }
+            Self::UnsupportedSpace(name) => {
+                write!(
+                    formatter,
+                    "the address space {name:?} is not supported here"
+                )
+            }
+            Self::UnsupportedCache(name) => {
+                write!(
+                    formatter,
+                    "the cache policy {name:?} is not supported here"
+                )
             }
             Self::UnknownModifier(text) => {
                 write!(formatter, "{text:?} is not a modifier here")

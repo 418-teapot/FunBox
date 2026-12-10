@@ -78,6 +78,7 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
     let add = spec("add")?;
     let addi = spec("addi")?;
     let load = spec("load")?;
+    let store = spec("store")?;
 
     assert_layout(
         add.name,
@@ -124,6 +125,22 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
             ("offset", 24, FieldKind::Offset),
         ],
     );
+    assert_layout(
+        store.name,
+        store.format.fields,
+        &[
+            ("opcode", 9, FieldKind::Opcode),
+            ("space", 3, FieldKind::Space),
+            ("width", 2, FieldKind::Width),
+            ("cache", 3, FieldKind::Cache),
+            ("pred", 3, FieldKind::Predicate),
+            ("reserved0", 6, FieldKind::Reserved),
+            ("base", GPR_WIDTH, FieldKind::Gpr),
+            ("rs", GPR_WIDTH, FieldKind::Gpr),
+            ("reserved1", 2, FieldKind::Reserved),
+            ("offset", 24, FieldKind::Offset),
+        ],
+    );
 
     assert_eq!(
         (add.mask(), add.pattern()),
@@ -137,6 +154,10 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
         (load.mask(), load.pattern()),
         (0xff80_0000_0000_0000, 0x0180_0000_0000_0000)
     );
+    assert_eq!(
+        (store.mask(), store.pattern()),
+        (0xff80_0000_0000_0000, 0x0200_0000_0000_0000)
+    );
 
     Ok(())
 }
@@ -147,7 +168,7 @@ fn the_isa_holds_the_documented_instructions() {
 
     assert_eq!(
         names,
-        ["add", "addi", "load"],
+        ["add", "addi", "load", "store"],
         "the instructions of the ISA"
     );
 }

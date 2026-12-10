@@ -14,6 +14,8 @@ pub enum Operation {
     Addi,
     /// Load from memory.
     Load,
+    /// Store to memory.
+    Store,
 }
 
 /// The static definition of one instruction.
@@ -147,7 +149,40 @@ static FORMAT_LOAD: FormatSpec = FormatSpec {
             label: "access_type",
             kind: ElementKind::AccessType {
                 width: "width",
-                extension: "ext",
+                extension: Some("ext"),
+            },
+        },
+        ElementSpec {
+            label: "address",
+            kind: ElementKind::Address {
+                base: "base",
+                offset: "offset",
+            },
+        },
+    ],
+};
+
+/// The store format: `rs` is stored to memory at `base + offset` in `space`.
+static FORMAT_STORE: FormatSpec = FormatSpec {
+    assembly: "@{pred} {name}.gpr.{space}.{type}{cache} {address}, {rs}",
+    fields: &[
+        field("opcode", 63, 55, FieldKind::Opcode),
+        field("space", 54, 52, FieldKind::Space),
+        field("width", 51, 50, FieldKind::Width),
+        field("cache", 49, 47, FieldKind::Cache),
+        field("pred", 46, 44, FieldKind::Predicate),
+        field("reserved0", 43, 38, FieldKind::Reserved),
+        field("base", 37, 32, FieldKind::Gpr),
+        field("rs", 31, 26, FieldKind::Gpr),
+        field("reserved1", 25, 24, FieldKind::Reserved),
+        field("offset", 23, 0, FieldKind::Offset),
+    ],
+    elements: &[
+        ElementSpec {
+            label: "type",
+            kind: ElementKind::AccessType {
+                width: "width",
+                extension: None,
             },
         },
         ElementSpec {
@@ -184,8 +219,16 @@ pub static LOAD: InstructionSpec = InstructionSpec {
     opcode: 0x03,
 };
 
+/// The `store` instruction, in the store format.
+pub static STORE: InstructionSpec = InstructionSpec {
+    name: "store",
+    operation: Operation::Store,
+    format: &FORMAT_STORE,
+    opcode: 0x04,
+};
+
 /// Every instruction the core implements.
-pub static INSTRUCTIONS: &[&InstructionSpec] = &[&ADD, &ADDI, &LOAD];
+pub static INSTRUCTIONS: &[&InstructionSpec] = &[&ADD, &ADDI, &LOAD, &STORE];
 
 /// The instruction the ISA calls `name`, if it has one.
 #[must_use]

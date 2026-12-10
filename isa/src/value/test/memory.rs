@@ -1,5 +1,5 @@
 use crate::value::{offset_bounds, offset_code, offset_from_code};
-use crate::{AccessWidth, AddressSpace, CachePolicy, Extension};
+use crate::{AccessWidth, AddressSpace, CachePolicy, Extension, Operation};
 
 #[test]
 fn memory_vocabulary_carries_the_documented_codes() {
@@ -29,6 +29,8 @@ fn memory_vocabulary_carries_the_documented_codes() {
         (CachePolicy::Cs, "cs", 2),
         (CachePolicy::Lu, "lu", 3),
         (CachePolicy::Cv, "cv", 4),
+        (CachePolicy::Wb, "wb", 5),
+        (CachePolicy::Wt, "wt", 6),
     ];
     assert_eq!(CachePolicy::ALL.len(), policies.len());
     for (policy, name, code) in policies {
@@ -36,7 +38,7 @@ fn memory_vocabulary_carries_the_documented_codes() {
         assert_eq!(CachePolicy::from_code(code), Some(policy));
         assert_eq!(CachePolicy::from_name(name), Some(policy));
     }
-    assert_eq!(CachePolicy::from_code(5), None);
+    assert_eq!(CachePolicy::from_code(7), None);
 
     let widths = [
         (AccessWidth::W8, 0, 8),
@@ -90,4 +92,68 @@ fn signed_offsets_encode_and_decode_for_any_width() {
     assert_eq!(offset_code(8_388_608, 24), None);
     assert_eq!(offset_from_code(1 << 24, 24), None);
     assert_eq!(offset_from_code(0, 0), None);
+}
+
+#[test]
+fn address_space_and_cache_policy_follow_operation_rules() {
+    for space in [
+        AddressSpace::Generic,
+        AddressSpace::Global,
+        AddressSpace::Shared,
+        AddressSpace::Local,
+    ] {
+        assert!(space.is_writable());
+        assert!(space.supports(Operation::Load));
+        assert!(space.supports(Operation::Store));
+        assert!(!space.supports(Operation::Add));
+        assert!(!space.supports(Operation::Addi));
+    }
+
+    for space in [AddressSpace::Const, AddressSpace::Param] {
+        assert!(!space.is_writable());
+        assert!(space.supports(Operation::Load));
+        assert!(!space.supports(Operation::Store));
+        assert!(!space.supports(Operation::Add));
+        assert!(!space.supports(Operation::Addi));
+    }
+
+    for policy in [
+        CachePolicy::Ca,
+        CachePolicy::Cg,
+        CachePolicy::Cs,
+        CachePolicy::Lu,
+        CachePolicy::Cv,
+    ] {
+        assert!(policy.supports(Operation::Load));
+        assert!(!policy.supports(Operation::Add));
+        assert!(!policy.supports(Operation::Addi));
+    }
+    for policy in [CachePolicy::Wb, CachePolicy::Wt] {
+        assert!(!policy.supports(Operation::Load));
+    }
+
+    for policy in [
+        CachePolicy::Wb,
+        CachePolicy::Cg,
+        CachePolicy::Cs,
+        CachePolicy::Wt,
+    ] {
+        assert!(policy.supports(Operation::Store));
+        assert!(!policy.supports(Operation::Add));
+        assert!(!policy.supports(Operation::Addi));
+    }
+    for policy in [CachePolicy::Ca, CachePolicy::Lu, CachePolicy::Cv] {
+        assert!(!policy.supports(Operation::Store));
+    }
+
+    assert_eq!(
+        CachePolicy::default_for(Operation::Load),
+        Some(CachePolicy::Ca)
+    );
+    assert_eq!(
+        CachePolicy::default_for(Operation::Store),
+        Some(CachePolicy::Wb)
+    );
+    assert_eq!(CachePolicy::default_for(Operation::Add), None);
+    assert_eq!(CachePolicy::default_for(Operation::Addi), None);
 }

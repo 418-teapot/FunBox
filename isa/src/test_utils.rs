@@ -29,6 +29,25 @@ pub struct LoadFields {
     pub offset: i32,
 }
 
+/// The field values of a `store` instruction for [`store`].
+#[derive(Clone, Copy, Debug)]
+pub struct StoreFields {
+    /// The address space.
+    pub space: AddressSpace,
+    /// The access width.
+    pub width: AccessWidth,
+    /// The cache policy.
+    pub cache: CachePolicy,
+    /// The guard predicate index.
+    pub pred: usize,
+    /// The base register index.
+    pub base: usize,
+    /// The source register index.
+    pub rs: usize,
+    /// The signed byte offset.
+    pub offset: i32,
+}
+
 /// Builds the instruction the ISA calls `name` from its field values.
 ///
 /// # Errors
@@ -123,6 +142,28 @@ pub fn load(
             ("rd", Value::Gpr(fields.rd)),
             ("base", Value::Gpr(fields.base)),
             ("ext", Value::Extension(fields.ext)),
+            ("offset", Value::Offset(fields.offset)),
+        ],
+    )
+}
+
+/// Builds a `store` instruction from `fields`.
+///
+/// # Errors
+///
+/// Returns the errors of [`build`].
+pub fn store(
+    fields: StoreFields,
+) -> Result<Instruction, Box<dyn std::error::Error>> {
+    build(
+        "store",
+        &[
+            ("space", Value::Space(fields.space)),
+            ("width", Value::Width(fields.width)),
+            ("cache", Value::Cache(fields.cache)),
+            ("pred", Value::Predicate(fields.pred)),
+            ("base", Value::Gpr(fields.base)),
+            ("rs", Value::Gpr(fields.rs)),
             ("offset", Value::Offset(fields.offset)),
         ],
     )

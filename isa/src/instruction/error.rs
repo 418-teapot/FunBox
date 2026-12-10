@@ -23,6 +23,8 @@ pub enum Error {
     /// [`GPR_COUNT`](crate::GPR_COUNT), or the index of a predicate outside
     /// [`PREDICATE_COUNT`](crate::PREDICATE_COUNT).
     RegisterOutOfRange(String),
+    /// The instruction does not support that value for the field.
+    UnsupportedValue(String),
 }
 
 impl fmt::Display for Error {
@@ -57,6 +59,13 @@ impl fmt::Display for Error {
                     formatter,
                     "the index of the field {name:?} is outside the registers \
                      or predicates of the ISA"
+                )
+            }
+            Self::UnsupportedValue(name) => {
+                write!(
+                    formatter,
+                    "the instruction does not support the value of the field \
+                     {name:?}"
                 )
             }
         }

@@ -1,10 +1,11 @@
 mod format;
 mod load;
 mod spec;
+mod store;
 
 use super::format::width_mask;
 use crate::test::{PREDICATED_OP, TestResult, spec};
-use crate::test_utils::{LoadFields, add, addi, load};
+use crate::test_utils::{LoadFields, StoreFields, add, addi, load, store};
 use crate::{
     AccessWidth, AddressSpace, CachePolicy, Error, Extension, FieldKind,
     FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS, Instruction,
@@ -112,12 +113,20 @@ fn words_match_the_documented_layout() -> TestResult {
         assert_round_trip(&instruction)?;
     }
 
-    // A word of only the fixed bits decodes, with zero for every operand.
+    // A word of only the fixed bits decodes when zero is valid for every field; `store` requires `wb`.
     for spec in INSTRUCTIONS.iter().copied() {
-        let decoded = decode(spec.pattern())?;
+        if spec.operation == Operation::Store {
+            assert_eq!(decode(spec.pattern()), Err(Error::InvalidEncoding));
+            let minimal_store = spec.pattern() | (CachePolicy::Wb.code() << 47);
+            let decoded = decode(minimal_store)?;
+            assert_eq!(decoded.spec().name, spec.name);
+            assert_eq!(decoded.word(), minimal_store);
+        } else {
+            let decoded = decode(spec.pattern())?;
 
-        assert_eq!(decoded.spec().name, spec.name);
-        assert_eq!(decoded.word(), spec.pattern());
+            assert_eq!(decoded.spec().name, spec.name);
+            assert_eq!(decoded.word(), spec.pattern());
+        }
     }
 
     Ok(())
@@ -193,6 +202,15 @@ fn unmapped_field_values_do_not_decode() -> TestResult {
             ext: Extension::Sign,
             offset: 4,
         })?,
+        store(StoreFields {
+            space: AddressSpace::Global,
+            width: AccessWidth::W32,
+            cache: CachePolicy::Wb,
+            pred: PREDICATE_TRUE,
+            base: 2,
+            rs: 1,
+            offset: 4,
+        })?,
     ];
 
     for instruction in samples {
@@ -249,6 +267,15 @@ fn reserved_bits_carry_no_identity() -> TestResult {
             rd: 63,
             base: 62,
             ext: Extension::Sign,
+            offset: -1,
+        })?,
+        store(StoreFields {
+            space: AddressSpace::Local,
+            width: AccessWidth::W64,
+            cache: CachePolicy::Wt,
+            pred: PREDICATE_TRUE,
+            base: 62,
+            rs: 63,
             offset: -1,
         })?,
     ];
