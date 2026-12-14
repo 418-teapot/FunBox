@@ -24,10 +24,26 @@ object funbox extends ScalaModule with ScalafmtModule {
     mvn"org.chipsalliance:::chisel-plugin:7.16.0"
   )
 
+  private def requireInputFile(path: os.Path): PathRef = {
+    require(os.exists(path), s"Missing $path; run 'make funbox' first")
+    PathRef(path)
+  }
+
+  private def selftestBin = Task.Input {
+    requireInputFile(moduleDir / os.up / "out" / "funbox" / "selftest.bin")
+  }
+
+  private def selftestTrace = Task.Input {
+    requireInputFile(moduleDir / os.up / "out" / "funbox" / "selftest.jsonl")
+  }
+
   def verilog = Task {
     val javaExe = os.Path(System.getProperty("java.home")) / "bin" / "java"
     val classpath =
       runClasspath().map(_.path).mkString(java.io.File.pathSeparator)
+
+    val binPath = selftestBin().path
+    val tracePath = selftestTrace().path
 
     os.makeDir.all(Task.dest)
     os.proc(
@@ -35,7 +51,9 @@ object funbox extends ScalaModule with ScalafmtModule {
       "-cp",
       classpath,
       "funbox.FunBoxMain",
-      Task.dest.toString
+      Task.dest.toString,
+      binPath.toString,
+      tracePath.toString
     ).call()
 
     PathRef(Task.dest)

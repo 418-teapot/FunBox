@@ -1,0 +1,414 @@
+package funbox.core
+
+import chisel3._
+import chisel3.simulator.EphemeralSimulator._
+import funbox.isa._
+import org.scalatest.flatspec.AnyFlatSpec
+
+class IntAluSpec extends AnyFlatSpec {
+  private case class AluCase(
+      opType: Int,
+      sat: Boolean,
+      isAddi: Boolean,
+      rs1: BigInt,
+      rs2OrImm: BigInt,
+      expected: BigInt
+  )
+
+  private def runCases(dut: IntAlu, cases: Seq[AluCase]): Unit = {
+    cases.foreach { c =>
+      dut.io.opType.poke(c.opType.U)
+      dut.io.sat.poke(c.sat.B)
+      dut.io.isAddi.poke(c.isAddi.B)
+      dut.io.rs1Data.poke(c.rs1.U(64.W))
+      if (c.isAddi) {
+        dut.io.rs2Data.poke(BigInt("deadbeefcafebabe", 16).U(64.W))
+        dut.io.imm.poke(c.rs2OrImm.U(32.W))
+      } else {
+        dut.io.rs2Data.poke(c.rs2OrImm.U(64.W))
+        dut.io.imm.poke(0.U(32.W))
+      }
+      dut.clock.step()
+      dut.io.result.expect(c.expected.U(64.W))
+    }
+  }
+
+  private val u64Max = BigInt("ffffffffffffffff", 16)
+  private val s64Max = BigInt("7fffffffffffffff", 16)
+  private val s64Min = BigInt("8000000000000000", 16)
+
+  "IntAlu" should "compute U64 add and addi with wrap and saturation" in {
+    simulate(new IntAlu) { dut =>
+      runCases(
+        dut,
+        Seq(
+          AluCase(OperandType.U64, false, false, 2, 3, 5),
+          AluCase(OperandType.U64, false, false, u64Max, 1, 0),
+          AluCase(OperandType.U64, true, false, u64Max, 1, u64Max),
+          AluCase(
+            OperandType.U64,
+            false,
+            false,
+            u64Max - 1,
+            u64Max,
+            u64Max - 2
+          ),
+          AluCase(
+            OperandType.U64,
+            false,
+            true,
+            0,
+            BigInt("ffffffff", 16),
+            BigInt("ffffffff", 16)
+          ),
+          AluCase(
+            OperandType.U64,
+            false,
+            true,
+            1,
+            BigInt("80000000", 16),
+            BigInt("80000001", 16)
+          ),
+          AluCase(
+            OperandType.U64,
+            false,
+            true,
+            u64Max,
+            BigInt("ffffffff", 16),
+            BigInt("fffffffe", 16)
+          ),
+          AluCase(
+            OperandType.U64,
+            true,
+            true,
+            u64Max,
+            BigInt("ffffffff", 16),
+            u64Max
+          )
+        )
+      )
+    }
+  }
+
+  it should "compute S64 add and addi with sign-ext immediate, wrap, and saturation" in {
+    simulate(new IntAlu) { dut =>
+      runCases(
+        dut,
+        Seq(
+          AluCase(OperandType.S64, false, false, 5, 7, 12),
+          AluCase(
+            OperandType.S64,
+            true,
+            false,
+            BigInt("fffffffffffffffb", 16),
+            BigInt("fffffffffffffff9", 16),
+            BigInt("fffffffffffffff4", 16)
+          ),
+          AluCase(OperandType.S64, false, false, s64Max, 1, s64Min),
+          AluCase(OperandType.S64, true, false, s64Max, 1, s64Max),
+          AluCase(OperandType.S64, false, false, s64Min, u64Max, s64Max),
+          AluCase(OperandType.S64, true, false, s64Min, u64Max, s64Min),
+          AluCase(OperandType.S64, true, false, s64Min, s64Min, s64Min),
+          AluCase(OperandType.S64, true, false, s64Max, s64Max, s64Max),
+          AluCase(OperandType.S64, false, true, 5, BigInt("ffffffff", 16), 4),
+          AluCase(
+            OperandType.S64,
+            false,
+            true,
+            0,
+            BigInt("80000000", 16),
+            BigInt("ffffffff80000000", 16)
+          ),
+          AluCase(
+            OperandType.S64,
+            false,
+            true,
+            s64Min,
+            BigInt("ffffffff", 16),
+            s64Max
+          ),
+          AluCase(
+            OperandType.S64,
+            true,
+            true,
+            s64Min,
+            BigInt("ffffffff", 16),
+            s64Min
+          )
+        )
+      )
+    }
+  }
+
+  it should "compute U32 and S32 add and addi with masking and 64-bit extension" in {
+    simulate(new IntAlu) { dut =>
+      runCases(
+        dut,
+        Seq(
+          AluCase(OperandType.U32, false, false, BigInt("ffffffff", 16), 1, 0),
+          AluCase(
+            OperandType.U32,
+            true,
+            false,
+            BigInt("1234567800000000", 16),
+            1,
+            1
+          ),
+          AluCase(
+            OperandType.U32,
+            false,
+            false,
+            BigInt("12345678ffffffff", 16),
+            2,
+            1
+          ),
+          AluCase(OperandType.U32, false, true, 2, BigInt("ffffffff", 16), 1),
+          AluCase(
+            OperandType.U32,
+            true,
+            true,
+            2,
+            BigInt("ffffffff", 16),
+            BigInt("ffffffff", 16)
+          ),
+          AluCase(
+            OperandType.S32,
+            false,
+            false,
+            BigInt("7fffffff", 16),
+            1,
+            BigInt("ffffffff80000000", 16)
+          ),
+          AluCase(
+            OperandType.S32,
+            true,
+            false,
+            BigInt("7fffffff", 16),
+            1,
+            BigInt("7fffffff", 16)
+          ),
+          AluCase(
+            OperandType.S32,
+            false,
+            false,
+            BigInt("deadbeef80000000", 16),
+            BigInt("80000000", 16),
+            0
+          ),
+          AluCase(
+            OperandType.S32,
+            true,
+            false,
+            BigInt("80000000", 16),
+            BigInt("80000000", 16),
+            BigInt("ffffffff80000000", 16)
+          ),
+          AluCase(
+            OperandType.S32,
+            false,
+            true,
+            BigInt("deadbeef7fffffff", 16),
+            1,
+            BigInt("ffffffff80000000", 16)
+          ),
+          AluCase(
+            OperandType.S32,
+            false,
+            true,
+            0,
+            BigInt("ffffffff", 16),
+            u64Max
+          )
+        )
+      )
+    }
+  }
+
+  it should "compute U16 and S16 add and addi with masking and 64-bit extension" in {
+    simulate(new IntAlu) { dut =>
+      runCases(
+        dut,
+        Seq(
+          AluCase(
+            OperandType.U16,
+            false,
+            false,
+            BigInt("ffff", 16),
+            BigInt("ffff", 16),
+            BigInt("fffe", 16)
+          ),
+          AluCase(
+            OperandType.U16,
+            true,
+            false,
+            BigInt("123456789abc0000", 16),
+            1,
+            1
+          ),
+          AluCase(
+            OperandType.U16,
+            false,
+            true,
+            BigInt("ffff", 16),
+            BigInt("00010001", 16),
+            0
+          ),
+          AluCase(
+            OperandType.U16,
+            true,
+            true,
+            BigInt("ffff", 16),
+            BigInt("00010001", 16),
+            BigInt("ffff", 16)
+          ),
+          AluCase(
+            OperandType.S16,
+            false,
+            false,
+            BigInt("7fff", 16),
+            1,
+            BigInt("ffffffffffff8000", 16)
+          ),
+          AluCase(
+            OperandType.S16,
+            true,
+            false,
+            BigInt("7fff", 16),
+            1,
+            BigInt("7fff", 16)
+          ),
+          AluCase(
+            OperandType.S16,
+            true,
+            false,
+            BigInt("ffffffffffff8000", 16),
+            u64Max,
+            BigInt("ffffffffffff8000", 16)
+          ),
+          AluCase(
+            OperandType.S16,
+            false,
+            false,
+            BigInt("deadbeefffff8000", 16),
+            u64Max,
+            BigInt("7fff", 16)
+          ),
+          AluCase(
+            OperandType.S16,
+            true,
+            true,
+            BigInt("8000", 16),
+            BigInt("ffff", 16),
+            BigInt("ffffffffffff8000", 16)
+          ),
+          AluCase(
+            OperandType.S16,
+            false,
+            true,
+            BigInt("8000", 16),
+            BigInt("ffff", 16),
+            BigInt("7fff", 16)
+          )
+        )
+      )
+    }
+  }
+
+  it should "compute U8 and S8 add and addi with masking and 64-bit extension" in {
+    simulate(new IntAlu) { dut =>
+      runCases(
+        dut,
+        Seq(
+          AluCase(
+            OperandType.U8,
+            false,
+            false,
+            BigInt("abcdef01234567ff", 16),
+            1,
+            0
+          ),
+          AluCase(
+            OperandType.U8,
+            true,
+            false,
+            BigInt("abcdef0123456700", 16),
+            1,
+            1
+          ),
+          AluCase(
+            OperandType.U8,
+            false,
+            true,
+            BigInt("00ff", 16),
+            BigInt("ffffffff", 16),
+            BigInt("fe", 16)
+          ),
+          AluCase(
+            OperandType.U8,
+            true,
+            true,
+            BigInt("00ff", 16),
+            BigInt("ffffffff", 16),
+            BigInt("ff", 16)
+          ),
+          AluCase(
+            OperandType.S8,
+            true,
+            false,
+            BigInt("7f", 16),
+            1,
+            BigInt("7f", 16)
+          ),
+          AluCase(
+            OperandType.S8,
+            false,
+            false,
+            BigInt("7f", 16),
+            1,
+            BigInt("ffffffffffffff80", 16)
+          ),
+          AluCase(
+            OperandType.S8,
+            true,
+            false,
+            BigInt("123456789abcde80", 16),
+            BigInt("0001000000ff", 16),
+            BigInt("ffffffffffffff80", 16)
+          ),
+          AluCase(
+            OperandType.S8,
+            false,
+            false,
+            BigInt("123456789abcde80", 16),
+            BigInt("0001000000ff", 16),
+            BigInt("7f", 16)
+          ),
+          AluCase(
+            OperandType.S8,
+            false,
+            true,
+            BigInt("7f", 16),
+            BigInt("000000ff", 16),
+            BigInt("7e", 16)
+          ),
+          AluCase(
+            OperandType.S8,
+            true,
+            true,
+            BigInt("ffffffffffffff80", 16),
+            BigInt("ffffffff", 16),
+            BigInt("ffffffffffffff80", 16)
+          ),
+          AluCase(
+            OperandType.S8,
+            false,
+            true,
+            BigInt("ffffffffffffff80", 16),
+            BigInt("ffffffff", 16),
+            BigInt("7f", 16)
+          )
+        )
+      )
+    }
+  }
+}

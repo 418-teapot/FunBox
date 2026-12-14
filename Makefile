@@ -16,7 +16,7 @@ AVAILABLE_BOARDS := $(notdir $(wildcard boards/*))
 .PHONY: all build test check format clean expunge
 
 all: check build test
-build: funbox rust $(if $(BOARD),fpga)
+build: rust funbox $(if $(BOARD),fpga)
 test: funbox-test rust-test tools-test lit-test
 check: funbox-check rust-check tools-check $(if $(BOARD),fpga-check)
 format: funbox-format rust-format tools-format
