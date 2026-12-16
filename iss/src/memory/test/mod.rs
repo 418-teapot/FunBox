@@ -434,11 +434,11 @@ fn read_bytes_handles_zero_length_unaligned_and_cross_segment_ranges()
     let mut memory = Memory::new();
     assert_eq!(
         memory.read_bytes(AddressSpace::Global, 0x9999, 0)?,
-        Vec::new()
+        Vec::<u8>::new()
     );
     assert_eq!(
         memory.read_bytes(AddressSpace::Global, u64::MAX, 0)?,
-        Vec::new()
+        Vec::<u8>::new()
     );
 
     memory.load(AddressSpace::Const, 0x1000, &[0x10, 0x20, 0x30])?;

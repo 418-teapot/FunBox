@@ -7,7 +7,7 @@ LIT_SUITES := isa/tests iss/tests emu/tests
 
 .PHONY: lit-test lit-check lit-clean
 
-lit-test: rust emu lit-check
+lit-test: rust lit-check
 	FILECHECK='$(FILECHECK)' NOT='$(NOT)' $(LIT) $(LIT_SUITES)
 
 lit-check:

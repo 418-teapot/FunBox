@@ -2,14 +2,14 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use emu::args::{Command, DumpRegionArg, MemoryRegionArg, SimOptions};
+use emu::args::{Command, SimOptions};
 use emu::rtl::{SimConfig, diff_program, run_program};
-use emu::trace::serialize_jsonl;
 use isa::{Instruction, bytecode};
+use iss::cli::{collect_dumps, load_memory, write_dumps};
 use iss::memory::Memory;
+use iss::trace::serialize_jsonl;
 
 fn main() -> ExitCode {
     match execute() {
@@ -19,42 +19,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn load_memory(regions: &[MemoryRegionArg]) -> Result<Memory, String> {
-    let mut memory = Memory::new();
-    for region in regions {
-        let data = fs::read(&region.file).map_err(|error| {
-            format!("cannot read {}: {error}", region.file.display())
-        })?;
-        memory
-            .load(region.space, region.address, &data)
-            .map_err(|error| format!("{}: {error}", region.file.display()))?;
-    }
-    Ok(memory)
-}
-
-fn collect_dumps(
-    memory: &Memory,
-    dumps: &[DumpRegionArg],
-) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
-    let mut outputs = Vec::with_capacity(dumps.len());
-    for dump in dumps {
-        let data = memory
-            .read_bytes(dump.space, dump.address, dump.size)
-            .map_err(|error| format!("{}: {error}", dump.file.display()))?;
-        outputs.push((dump.file.clone(), data));
-    }
-    Ok(outputs)
-}
-
-fn write_dumps(outputs: Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
-    for (file, data) in outputs {
-        fs::write(&file, &data).map_err(|error| {
-            format!("cannot write {}: {error}", file.display())
-        })?;
-    }
-    Ok(())
 }
 
 fn load_program(

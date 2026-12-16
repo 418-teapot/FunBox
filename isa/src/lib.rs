@@ -5,6 +5,8 @@
 //! their binary form. An [`Instruction`] pairs the static definition of its
 //! [`InstructionSpec`] with the 64-bit word that encodes it.
 
+#![forbid(unused, clippy::multiple_crate_versions)]
+
 pub mod asm;
 pub mod bytecode;
 pub mod verify;

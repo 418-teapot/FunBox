@@ -1,13 +1,14 @@
-//! JSONL trace serialization matching `fun-iss` output byte-for-byte.
+//! JSONL execution trace serialization shared by `fun-iss`, `fun-emu`, and `fun-loader`.
 
 use std::collections::BTreeMap;
 
 use isa::{Instruction, asm};
-use iss::memory::MemoryAccess;
-use iss::regs::{GPR_COUNT, PREDICATE_COUNT};
-use iss::run::Writeback;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
+
+use crate::memory::MemoryAccess;
+use crate::regs::{GPR_COUNT, PREDICATE_COUNT, Regs};
+use crate::run::{Step, Writeback};
 
 /// One memory access entry inside a `step` JSONL record.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -116,6 +117,19 @@ impl TraceLine {
         }
     }
 
+    /// Constructs a `step` record directly from an ISS [`Step`].
+    #[must_use]
+    pub fn from_step(step: &Step) -> Self {
+        Self::step(
+            step.step,
+            step.offset,
+            step.pc,
+            &step.instruction,
+            step.writeback,
+            step.memory,
+        )
+    }
+
     /// Constructs a `final` record from final PC, predicates, and GPR values.
     #[must_use]
     pub fn final_state(
@@ -127,6 +141,20 @@ impl TraceLine {
             pc: hex(pc),
             preds: preds.to_vec(),
             regs: regs.iter().copied().map(hex).collect(),
+        }
+    }
+
+    /// Constructs a `final` record directly from ISS [`Regs`].
+    #[must_use]
+    pub fn from_regs(regs: &Regs) -> Self {
+        Self::Final {
+            pc: hex(regs.read_pc()),
+            preds: (0..PREDICATE_COUNT)
+                .map(|index| regs.read_predicate(index))
+                .collect(),
+            regs: (0..GPR_COUNT)
+                .map(|index| hex(regs.read_gpr(index)))
+                .collect(),
         }
     }
 }
@@ -169,7 +197,7 @@ impl Serialize for TraceLine {
     }
 }
 
-/// Serializes `trace` into newline-terminated JSONL matching `fun-iss`.
+/// Serializes `trace` into newline-terminated JSONL.
 ///
 /// # Errors
 ///

@@ -1,7 +1,8 @@
 module Top (
   input  clock,
   input  reset_n,
-  output io_led
+  input  uart_rx,
+  output uart_tx
 );
 
   // Dock 的 KEY0 低电平有效且无外部上拉；FunBox 的 reset 为高有效，需反相接入。
@@ -10,8 +11,9 @@ module Top (
   FunBox core (
     .clock(clock),
     .reset(reset),
-    .io_clockFrequencyHz(`CLOCK_HZ),
-    .io_led(io_led)
+    .io_baudCycles(16'(`CLOCK_HZ / 115200)),
+    .io_uartRx(uart_rx),
+    .io_uartTx(uart_tx)
   );
 
 endmodule

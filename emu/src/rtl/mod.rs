@@ -18,7 +18,7 @@ use marlin::verilator::{
 };
 use marlin::verilog::prelude::{AsVerilatedModel, OpenTrace};
 
-use crate::trace::{TraceLine, hex};
+use iss::trace::{TraceLine, hex};
 
 #[cfg(test)]
 mod test;

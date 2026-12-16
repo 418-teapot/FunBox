@@ -1,6 +1,5 @@
 [workspace]
-members = ["isa", "iss"]
-exclude = ["emu"]
+members = ["isa", "iss", "loader", "emu"]
 resolver = "3"
 
 [workspace.package]
@@ -14,12 +13,13 @@ future_incompatible = "forbid"
 nonstandard_style = "forbid"
 rust_2018_idioms = "forbid"
 rust_2024_compatibility = "forbid"
-unused = "forbid"
+unused = { level = "deny", priority = -1 }
 warnings = "forbid"
 
 [workspace.lints.clippy]
 all = "forbid"
-cargo = "forbid"
+cargo = { level = "deny", priority = -1 }
+multiple_crate_versions = { level = "allow", priority = 1 }
 nursery = "forbid"
 pedantic = "forbid"
 dbg_macro = "forbid"

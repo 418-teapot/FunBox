@@ -1,14 +1,16 @@
 module Top (
   input  clock,
   input  reset,
-  output io_led
+  input  uart_rx,
+  output uart_tx
 );
 
   FunBox core (
     .clock(clock),
     .reset(reset),
-    .io_clockFrequencyHz(`CLOCK_HZ),
-    .io_led(io_led)
+    .io_baudCycles(16'(`CLOCK_HZ / 115200)),
+    .io_uartRx(uart_rx),
+    .io_uartTx(uart_tx)
   );
 
 endmodule

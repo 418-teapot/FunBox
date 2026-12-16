@@ -105,4 +105,39 @@ class RegFileSpec extends AnyFlatSpec {
       dut.io.predRdata.expect(true.B)
     }
   }
+
+  it should "read zero from previously written GPRs after reset" in {
+    simulate(new RegFile) { dut =>
+      resetDut(dut)
+
+      dut.io.wen.poke(true.B)
+      dut.io.waddr.poke(1.U)
+      dut.io.wdata.poke("h0123456789abcdef".U(64.W))
+      dut.clock.step()
+
+      dut.io.waddr.poke(63.U)
+      dut.io.wdata.poke("hfedcba9876543210".U(64.W))
+      dut.clock.step()
+      dut.io.wen.poke(false.B)
+
+      dut.io.ren.poke(true.B)
+      dut.io.raddr1.poke(1.U)
+      dut.io.raddr2.poke(63.U)
+      dut.clock.step()
+      dut.io.rdata1.expect("h0123456789abcdef".U(64.W))
+      dut.io.rdata2.expect("hfedcba9876543210".U(64.W))
+
+      dut.io.ren.poke(false.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+
+      dut.io.ren.poke(true.B)
+      dut.io.raddr1.poke(1.U)
+      dut.io.raddr2.poke(63.U)
+      dut.clock.step()
+      dut.io.rdata1.expect(0.U)
+      dut.io.rdata2.expect(0.U)
+    }
+  }
 }

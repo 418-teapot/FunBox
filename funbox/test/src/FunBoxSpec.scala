@@ -1,251 +1,364 @@
 package funbox
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path}
-
 import chisel3._
 import chisel3.simulator.EphemeralSimulator._
 import funbox.isa._
+import funbox.uart.UartProtocol
 import org.scalatest.flatspec.AnyFlatSpec
 
 class FunBoxSpec extends AnyFlatSpec {
-  private def withTempFile[T](prefix: String, suffix: String)(
-      f: Path => T
-  ): T = {
-    val tmp = Files.createTempFile(prefix, suffix)
-    try {
-      f(tmp)
-    } finally {
-      Files.deleteIfExists(tmp)
-    }
-  }
+  private val testBaud = 4
 
-  private val sampleProgram = Seq(
-    Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 0x7fffffffL),
-    Encoding.encodeAddi(OperandType.S64, rd = 2, rs1 = 0, imm = 0xffffffffL),
-    Encoding
-      .encodeAddi(OperandType.S8, sat = true, rd = 3, rs1 = 0, imm = 0x7fL),
-    Encoding.encodeAddi(OperandType.S8, sat = true, rd = 4, rs1 = 3, imm = 1L),
-    Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 1, rs2 = 2),
-    Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 31, rs2 = 4)
+  private case class RetireEvent(
+      pc: BigInt,
+      word: BigInt,
+      wbValid: Boolean,
+      wbAddr: Int,
+      wbData: BigInt,
+      memValid: Boolean,
+      memIsWrite: Boolean,
+      memSpace: Int,
+      memWidth: Int,
+      memCache: Int,
+      memAddr: BigInt,
+      memValue: BigInt
   )
-  // r1 = 0x7fff_ffff, r2 = -1, r1 + r2 = 0x7fff_fffe, r4 = 0x7f -> 0x8000_007d
-  private val sampleExpectedR31 = BigInt("000000008000007d", 16)
 
-  "FunBox" should "keep io.led off during self-test and blink after passing" in {
-    simulate(new FunBox(sampleProgram, sampleExpectedR31)) { dut =>
-      dut.io.clockFrequencyHz.poke(2.U)
-      dut.reset.poke(true.B)
-      dut.clock.step()
-      dut.reset.poke(false.B)
+  private case class DmemReqEvent(
+      isWrite: Boolean,
+      space: Int,
+      accessWidth: Int,
+      cache: Int,
+      addr: BigInt,
+      wdata: BigInt
+  )
 
-      // 6 instructions * 4 cycles = 24 cycles; io.led must remain off while executing
-      for (_ <- 0 until 10) {
-        dut.io.led.expect(false.B)
-        dut.clock.step()
-      }
+  private def encodeLe64(v: BigInt): Seq[Int] =
+    (0 until 8).map(i => ((v >> (i * 8)) & 0xff).toInt)
 
-      var sawLedHigh = false
-      var cycles = 0
-      while (!sawLedHigh && cycles < 50) {
-        if (dut.io.led.peek().litToBoolean) {
-          sawLedHigh = true
-        } else {
-          dut.clock.step()
-          cycles += 1
-        }
-      }
-      assert(sawLedHigh, "io.led never turned on after self-test")
-
-      // At 2 Hz, io.led flips every cycle once self-test has passed
-      Seq(true, false, true, false, true, false).foreach { expected =>
-        dut.io.led.expect(expected.B)
-        dut.clock.step()
-      }
+  private def decodeLe64(bytes: Seq[Int]): BigInt =
+    bytes.zipWithIndex.foldLeft(BigInt(0)) { case (acc, (b, i)) =>
+      acc | (BigInt(b & 0xff) << (i * 8))
     }
+
+  private def sendUartByte(dut: FunBox, byte: Int): Unit = {
+    dut.io.uartRx.poke(false.B)
+    dut.clock.step(testBaud)
+    for (bit <- 0 until 8) {
+      dut.io.uartRx.poke(((byte >> bit) & 1) != 0)
+      dut.clock.step(testBaud)
+    }
+    dut.io.uartRx.poke(true.B)
+    dut.clock.step(testBaud)
   }
 
-  it should "keep io.led off if final r31 does not match expectedR31" in {
-    simulate(new FunBox(sampleProgram, sampleExpectedR31 + 1)) { dut =>
-      dut.io.clockFrequencyHz.poke(2.U)
-      dut.reset.poke(true.B)
+  private def recvUartByte(dut: FunBox, maxWaitCycles: Int = 300): Int = {
+    var wait = 0
+    while (dut.io.uartTx.peek().litToBoolean && wait < maxWaitCycles) {
       dut.clock.step()
-      dut.reset.poke(false.B)
-
-      for (_ <- 0 until 50) {
-        dut.io.led.expect(false.B)
-        dut.clock.step()
-      }
+      wait += 1
     }
-  }
-
-  it should "execute store and load self-test with SyncRam and blink io.led" in {
-    val lsuProgram = Seq(
-      Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 0x100L),
-      Encoding
-        .encodeAddi(OperandType.U64, rd = 2, rs1 = 0, imm = 0x80ff807fL),
-      Encoding.encodeStore(
-        width = AccessWidth.W64,
-        base = 1,
-        rs = 2,
-        offset = 0
-      ),
-      Encoding.encodeStore(
-        width = AccessWidth.W32,
-        pred = 0,
-        base = 1,
-        rs = 0,
-        offset = 0
-      ),
-      Encoding.encodeLoad(
-        width = AccessWidth.W8,
-        rd = 3,
-        base = 1,
-        ext = Extension.Sign,
-        offset = 1
-      ),
-      Encoding.encodeLoad(
-        width = AccessWidth.W16,
-        rd = 4,
-        base = 1,
-        ext = Extension.Zero,
-        offset = 0
-      ),
-      Encoding.encodeLoad(
-        width = AccessWidth.W32,
-        rd = 5,
-        base = 1,
-        ext = Extension.Sign,
-        offset = 0
-      ),
-      Encoding.encodeLoad(
-        width = AccessWidth.W8,
-        rd = 0,
-        base = 1,
-        ext = Extension.Zero,
-        offset = 0
-      ),
-      Encoding.encodeAddi(OperandType.U64, rd = 7, rs1 = 0, imm = 0x108L),
-      Encoding.encodeLoad(
-        width = AccessWidth.W8,
-        rd = 6,
-        base = 7,
-        ext = Extension.Zero,
-        offset = -8
-      ),
-      Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 3, rs2 = 4),
-      Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 31, rs2 = 5),
-      Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 31, rs2 = 6),
-      Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 31, rs2 = 0)
+    assert(
+      !dut.io.uartTx.peek().litToBoolean,
+      "Timed out waiting for FunBox UART start bit"
     )
-    val expectedR31 = BigInt("ffffffff810000fd", 16)
+    dut.clock.step(testBaud / 2)
+    assert(
+      !dut.io.uartTx.peek().litToBoolean,
+      "Glitch on FunBox UART start bit"
+    )
 
-    simulate(new FunBox(lsuProgram, expectedR31)) { dut =>
-      dut.io.clockFrequencyHz.poke(2.U)
-      dut.reset.poke(true.B)
-      dut.clock.step()
-      dut.reset.poke(false.B)
-
-      var sawLedHigh = false
-      var cycles = 0
-      while (!sawLedHigh && cycles < 120) {
-        if (dut.io.led.peek().litToBoolean) {
-          sawLedHigh = true
-        } else {
-          dut.clock.step()
-          cycles += 1
-        }
+    var value = 0
+    for (bit <- 0 until 8) {
+      dut.clock.step(testBaud)
+      if (dut.io.uartTx.peek().litToBoolean) {
+        value |= (1 << bit)
       }
-      assert(sawLedHigh, "io.led never turned on after LSU self-test")
+    }
+    dut.clock.step(testBaud)
+    assert(dut.io.uartTx.peek().litToBoolean, "Missing FunBox UART stop bit")
+    dut.clock.step((testBaud - testBaud / 2).max(1))
+    value
+  }
 
-      Seq(true, false, true, false).foreach { expected =>
-        dut.io.led.expect(expected.B)
-        dut.clock.step()
-      }
+  private def sendCmd(
+      dut: FunBox,
+      cmd: Int,
+      payload: Seq[Int] = Seq.empty
+  ): Unit = {
+    val body = Seq(UartProtocol.ReqMagic, cmd) ++ payload
+    val csum = body.foldLeft(0)(_ ^ _) & 0xff
+    for (b <- body :+ csum) {
+      sendUartByte(dut, b)
     }
   }
 
-  "FunBoxMain.readProgram" should "decode little-endian 8-byte words as unsigned 64-bit BigInts" in {
-    withTempFile("funbox-prog", ".bin") { path =>
-      // Word 0: 0x8000_0000_0000_0001 (bit 63 = 1)
-      // Word 1: 0x0123_4567_89ab_cdef
-      val bytes = Array[Byte](
-        0x01.toByte,
-        0x00.toByte,
-        0x00.toByte,
-        0x00.toByte,
-        0x00.toByte,
-        0x00.toByte,
-        0x00.toByte,
-        0x80.toByte,
-        0xef.toByte,
-        0xcd.toByte,
-        0xab.toByte,
-        0x89.toByte,
-        0x67.toByte,
-        0x45.toByte,
-        0x23.toByte,
-        0x01.toByte
-      )
-      Files.write(path, bytes)
-      val words = FunBoxMain.readProgram(path)
-      assert(
-        words == Seq(
-          BigInt("8000000000000001", 16),
-          BigInt("0123456789abcdef", 16)
+  private def recvRsp(dut: FunBox): (Int, Seq[Int]) = {
+    val magic = recvUartByte(dut)
+    assert(
+      magic == UartProtocol.RspMagic,
+      f"Expected 0x5A magic, got 0x$magic%02x"
+    )
+    val status = recvUartByte(dut)
+    val len = status match {
+      case UartProtocol.RspAck       => 0
+      case UartProtocol.RspPong      => 1
+      case UartProtocol.RspEvRetire  => 43
+      case UartProtocol.RspEvImemReq => 8
+      case UartProtocol.RspEvDmemReq => 18
+      case UartProtocol.RspEvBusy    => 0
+      case UartProtocol.RspErr       => 1
+      case other => fail(f"Unexpected response status 0x$other%02x")
+    }
+    val payload = (0 until len).map(_ => recvUartByte(dut))
+    val csum = recvUartByte(dut)
+    val expected = (Seq(magic, status) ++ payload).foldLeft(0)(_ ^ _) & 0xff
+    assert(
+      csum == expected,
+      f"Checksum mismatch: got 0x$csum%02x expected 0x$expected%02x"
+    )
+    (status, payload)
+  }
+
+  private def parseRetire(p: Seq[Int]): RetireEvent = {
+    require(p.length == 43)
+    val wbFlags = p(16)
+    val memFlags0 = p(25)
+    val memFlags1 = p(26)
+    RetireEvent(
+      pc = decodeLe64(p.slice(0, 8)),
+      word = decodeLe64(p.slice(8, 16)),
+      wbValid = (wbFlags & 0x80) != 0,
+      wbAddr = wbFlags & 0x3f,
+      wbData = decodeLe64(p.slice(17, 25)),
+      memValid = (memFlags0 & 0x80) != 0,
+      memIsWrite = (memFlags0 & 0x40) != 0,
+      memSpace = (memFlags0 >> 3) & 0x07,
+      memWidth = memFlags0 & 0x03,
+      memCache = memFlags1 & 0x07,
+      memAddr = decodeLe64(p.slice(27, 35)),
+      memValue = decodeLe64(p.slice(35, 43))
+    )
+  }
+
+  private def parseDmemReq(p: Seq[Int]): DmemReqEvent = {
+    require(p.length == 18)
+    val flags0 = p(0)
+    val flags1 = p(1)
+    DmemReqEvent(
+      isWrite = (flags0 & 0x80) != 0,
+      space = (flags0 >> 3) & 0x07,
+      accessWidth = flags0 & 0x03,
+      cache = flags1 & 0x07,
+      addr = decodeLe64(p.slice(2, 10)),
+      wdata = decodeLe64(p.slice(10, 18))
+    )
+  }
+
+  private def pollUntilEvent(dut: FunBox): (Int, Seq[Int]) = {
+    var tries = 0
+    while (tries < 20) {
+      sendCmd(dut, UartProtocol.CmdPoll)
+      val rsp = recvRsp(dut)
+      if (rsp._1 != UartProtocol.RspEvBusy) {
+        return rsp
+      }
+      tries += 1
+    }
+    fail("Timed out polling FunBox (stuck in EV_BUSY)")
+  }
+
+  private def runProgram(
+      dut: FunBox,
+      program: Seq[BigInt],
+      onDmemReq: DmemReqEvent => BigInt
+  ): Seq[RetireEvent] = {
+    var retired = Seq.empty[RetireEvent]
+    while (retired.length < program.length) {
+      val (status, payload) = pollUntilEvent(dut)
+      status match {
+        case UartProtocol.RspEvImemReq =>
+          val pc = decodeLe64(payload)
+          val idx = (pc / IsaConstants.InstrBytes).toInt
+          assert(idx >= 0 && idx < program.length, s"Unexpected fetch pc=$pc")
+          sendCmd(dut, UartProtocol.CmdImemResp, encodeLe64(program(idx)))
+          assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
+        case UartProtocol.RspEvDmemReq =>
+          val req = parseDmemReq(payload)
+          val rdata = onDmemReq(req)
+          sendCmd(dut, UartProtocol.CmdDmemResp, encodeLe64(rdata))
+          assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
+        case UartProtocol.RspEvRetire =>
+          retired = retired :+ parseRetire(payload)
+        case other =>
+          fail(f"Unexpected poll event 0x$other%02x")
+      }
+    }
+    retired
+  }
+
+  "FunBox" should "execute integer and multi-space load/store via UART and clear GPRs across CMD_RESET" in {
+    simulate(new FunBox) { dut =>
+      dut.io.baudCycles.poke(testBaud.U)
+      dut.io.uartRx.poke(true.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+      dut.clock.step(2)
+
+      sendCmd(dut, UartProtocol.CmdPing)
+      assert(recvRsp(dut) == (UartProtocol.RspPong, Seq(UartProtocol.Version)))
+
+      sendCmd(dut, UartProtocol.CmdReset)
+      assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
+
+      val prog1 = Seq(
+        Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 0x1000L),
+        Encoding
+          .encodeAddi(OperandType.S64, rd = 2, rs1 = 0, imm = 0x80ff807fL),
+        Encoding.encodeAdd(OperandType.U64, rd = 3, rs1 = 1, rs2 = 2),
+        Encoding.encodeStore(
+          space = AddressSpace.Global,
+          width = AccessWidth.W64,
+          cache = CachePolicy.Wb,
+          base = 1,
+          rs = 2,
+          offset = 0x10
+        ),
+        Encoding.encodeLoad(
+          space = AddressSpace.Shared,
+          width = AccessWidth.W16,
+          cache = CachePolicy.Ca,
+          rd = 4,
+          base = 1,
+          ext = Extension.Sign,
+          offset = 0x20
+        ),
+        Encoding.encodeLoad(
+          space = AddressSpace.Param,
+          width = AccessWidth.W32,
+          cache = CachePolicy.Lu,
+          rd = 5,
+          base = 1,
+          ext = Extension.Zero,
+          offset = -4
         )
       )
-    }
-  }
 
-  it should "reject empty or non-8-byte-multiple program binaries" in {
-    withTempFile("funbox-empty", ".bin") { path =>
-      Files.write(path, Array.emptyByteArray)
-      intercept[IllegalArgumentException] {
-        FunBoxMain.readProgram(path)
-      }
-    }
-
-    withTempFile("funbox-trunc", ".bin") { path =>
-      Files.write(path, Array[Byte](1, 2, 3, 4, 5))
-      intercept[IllegalArgumentException] {
-        FunBoxMain.readProgram(path)
-      }
-    }
-  }
-
-  "FunBoxMain.readExpectedR31" should "extract unsigned 64-bit regs[31] from final trace line" in {
-    withTempFile("funbox-trace", ".jsonl") { path =>
-      val regs = (0 until 64)
-        .map { i =>
-          if (i == 31) "\"fedcba9876543210\"" else "\"0000000000000000\""
+      var dmemReqs = Seq.empty[DmemReqEvent]
+      val retires1 = runProgram(
+        dut,
+        prog1,
+        req => {
+          dmemReqs = dmemReqs :+ req
+          if (req.isWrite) BigInt(0)
+          else if (req.space == AddressSpace.Shared)
+            BigInt("0000000000008001", 16)
+          else BigInt("deadbeefcafebabe", 16)
         }
-        .mkString(",")
-      val content =
-        s"""{"kind":"step","step":0,"offset":0,"pc":"0000000000000000","word":"0100004000000005","asm":"addi.gpr.u64 r1, r0, 0x00000005","writes":{"r1":"0000000000000005"},"memory":[]}
-           |{"kind":"final","pc":"0000000000000008","preds":[false,false,false,false,false,false,false,true],"regs":[$regs]}
-           |""".stripMargin
-      Files.writeString(path, content, StandardCharsets.UTF_8)
+      )
 
-      val r31 = FunBoxMain.readExpectedR31(path)
-      assert(r31 == BigInt("fedcba9876543210", 16))
-    }
-  }
+      assert(retires1.length == 6)
+      assert(dmemReqs.length == 3)
 
-  it should "reject empty trace files or traces whose last line is not final" in {
-    withTempFile("funbox-empty-trace", ".jsonl") { path =>
-      Files.writeString(path, "", StandardCharsets.UTF_8)
-      intercept[IllegalArgumentException] {
-        FunBoxMain.readExpectedR31(path)
-      }
-    }
+      val r2Val = BigInt("ffffffff80ff807f", 16)
+      val r3Val = BigInt("ffffffff80ff907f", 16)
+      val r4Val = BigInt("ffffffffffff8001", 16)
+      val r5Val = BigInt("00000000cafebabe", 16)
 
-    withTempFile("funbox-nofinal-trace", ".jsonl") { path =>
-      val stepOnly =
-        """{"kind":"step","step":0,"offset":0,"pc":"0000000000000000","word":"0100004000000005","asm":"addi.gpr.u64 r1, r0, 0x00000005","writes":{"r1":"0000000000000005"},"memory":[]}""" + "\n"
-      Files.writeString(path, stepOnly, StandardCharsets.UTF_8)
-      intercept[IllegalArgumentException] {
-        FunBoxMain.readExpectedR31(path)
+      assert(retires1(0).pc == 0)
+      assert(retires1(0).word == prog1(0))
+      assert(
+        retires1(0).wbValid && retires1(0).wbAddr == 1 && retires1(
+          0
+        ).wbData == 0x1000
+      )
+      assert(!retires1(0).memValid)
+
+      assert(retires1(1).pc == 8)
+      assert(retires1(1).word == prog1(1))
+      assert(
+        retires1(1).wbValid && retires1(1).wbAddr == 2 && retires1(
+          1
+        ).wbData == r2Val
+      )
+      assert(!retires1(1).memValid)
+
+      assert(retires1(2).pc == 16)
+      assert(retires1(2).word == prog1(2))
+      assert(
+        retires1(2).wbValid && retires1(2).wbAddr == 3 && retires1(
+          2
+        ).wbData == r3Val
+      )
+      assert(!retires1(2).memValid)
+
+      assert(retires1(3).pc == 24)
+      assert(retires1(3).word == prog1(3))
+      assert(!retires1(3).wbValid)
+      assert(retires1(3).memValid && retires1(3).memIsWrite)
+      assert(retires1(3).memSpace == AddressSpace.Global)
+      assert(retires1(3).memWidth == AccessWidth.W64)
+      assert(retires1(3).memCache == CachePolicy.Wb)
+      assert(retires1(3).memAddr == 0x1010)
+      assert(retires1(3).memValue == r2Val)
+
+      assert(
+        retires1(4) == RetireEvent(
+          pc = 32,
+          word = prog1(4),
+          wbValid = true,
+          wbAddr = 4,
+          wbData = r4Val,
+          memValid = true,
+          memIsWrite = false,
+          memSpace = AddressSpace.Shared,
+          memWidth = AccessWidth.W16,
+          memCache = CachePolicy.Ca,
+          memAddr = 0x1020,
+          memValue = BigInt(0x8001)
+        )
+      )
+      assert(
+        retires1(5) == RetireEvent(
+          pc = 40,
+          word = prog1(5),
+          wbValid = true,
+          wbAddr = 5,
+          wbData = r5Val,
+          memValid = true,
+          memIsWrite = false,
+          memSpace = AddressSpace.Param,
+          memWidth = AccessWidth.W32,
+          memCache = CachePolicy.Lu,
+          memAddr = 0x0ffc,
+          memValue = r5Val
+        )
+      )
+
+      sendCmd(dut, UartProtocol.CmdReset)
+      assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
+
+      val prog2 = Seq(
+        Encoding.encodeAdd(OperandType.U64, rd = 10, rs1 = 1, rs2 = 2),
+        Encoding.encodeAdd(OperandType.U64, rd = 11, rs1 = 3, rs2 = 4),
+        Encoding.encodeAdd(OperandType.U64, rd = 12, rs1 = 5, rs2 = 0)
+      )
+      val retires2 = runProgram(
+        dut,
+        prog2,
+        req => fail(s"Unexpected dmem req in prog2: $req")
+      )
+
+      assert(retires2.length == 3)
+      for ((r, idx) <- retires2.zipWithIndex) {
+        assert(r.pc == BigInt(idx * 8))
+        assert(r.wbValid)
+        assert(r.wbAddr == 10 + idx)
+        assert(
+          r.wbData == BigInt(0),
+          s"Expected cleared GPR after CMD_RESET at step $idx, got 0x${r.wbData.toString(16)}"
+        )
       }
     }
   }

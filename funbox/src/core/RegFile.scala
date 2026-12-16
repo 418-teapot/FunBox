@@ -23,19 +23,21 @@ class RegFileIO extends Bundle {
   val predWdata = Input(Bool())
 }
 
-/** Mirrored dual-`SyncReadMem` GPR file for BSRAM inference.
+/** Mirrored dual-`SyncReadMem` GPR file for block RAM inference.
   *
   * `r0` reads 0 and ignores writes; `pt` reads true and ignores writes.
   */
 class RegFile extends Module {
   val io = IO(new RegFileIO)
 
-  // Two mirrored 1R1W memories allow two simultaneous reads to infer BSRAMs.
+  // Two mirrored 1R1W memories let two simultaneous reads infer block RAM.
 
   private val mem1 =
     SyncReadMem(IsaConstants.GprCount, UInt(IsaConstants.Xlen.W))
   private val mem2 =
     SyncReadMem(IsaConstants.GprCount, UInt(IsaConstants.Xlen.W))
+  // Track which GPRs have been written since reset so unread entries return 0.
+  private val validMask = RegInit(0.U(IsaConstants.GprCount.W))
 
   // Hold previous read address when `ren` is low so `rdata` stays stable.
   private val raddr1Reg = RegEnable(io.raddr1, 0.U, io.ren)
@@ -45,8 +47,10 @@ class RegFile extends Module {
 
   private val raw1 = mem1.read(effRaddr1)
   private val raw2 = mem2.read(effRaddr2)
-  private val r1ZeroReg = RegEnable(io.raddr1 === 0.U, false.B, io.ren)
-  private val r2ZeroReg = RegEnable(io.raddr2 === 0.U, false.B, io.ren)
+  private val r1ZeroReg =
+    RegEnable(io.raddr1 === 0.U || !validMask(io.raddr1), false.B, io.ren)
+  private val r2ZeroReg =
+    RegEnable(io.raddr2 === 0.U || !validMask(io.raddr2), false.B, io.ren)
 
   io.rdata1 := Mux(r1ZeroReg, 0.U, raw1)
   io.rdata2 := Mux(r2ZeroReg, 0.U, raw2)
@@ -54,6 +58,7 @@ class RegFile extends Module {
   when(io.wen && io.waddr =/= 0.U) {
     mem1.write(io.waddr, io.wdata)
     mem2.write(io.waddr, io.wdata)
+    validMask := validMask | (1.U << io.waddr)
   }
 
   private val preds = RegInit(

@@ -1,8 +1,8 @@
 [package]
 name = "emu"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.85"
+edition.workspace = true
+rust-version.workspace = true
 description = "Verilator-backed native RTL emulator for the FunBox core"
 publish = false
 
@@ -16,29 +16,7 @@ bench = false
 isa = { path = "../isa" }
 iss = { path = "../iss" }
 marlin = { version = "0.21", features = ["verilog"] }
-serde = "1"
-serde_json = "1"
 snafu = "0.8"
 
-[lints.rust]
-missing_docs = "forbid"
-unsafe_code = "forbid"
-future_incompatible = "forbid"
-nonstandard_style = "forbid"
-rust_2018_idioms = "forbid"
-rust_2024_compatibility = "forbid"
-unused = { level = "deny", priority = -1 }
-warnings = "forbid"
-
-[lints.clippy]
-all = "forbid"
-cargo = { level = "deny", priority = -1 }
-nursery = "forbid"
-pedantic = "forbid"
-multiple_crate_versions = { level = "allow", priority = 1 }
-dbg_macro = "forbid"
-expect_used = "forbid"
-panic = "forbid"
-todo = "forbid"
-unimplemented = "forbid"
-unwrap_used = "forbid"
+[lints]
+workspace = true
