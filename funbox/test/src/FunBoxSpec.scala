@@ -79,6 +79,92 @@ class FunBoxSpec extends AnyFlatSpec {
     }
   }
 
+  it should "execute store and load self-test with SyncRam and blink io.led" in {
+    val lsuProgram = Seq(
+      Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 0x100L),
+      Encoding
+        .encodeAddi(OperandType.U64, rd = 2, rs1 = 0, imm = 0x80ff807fL),
+      Encoding.encodeStore(
+        width = AccessWidth.W64,
+        base = 1,
+        rs = 2,
+        offset = 0
+      ),
+      Encoding.encodeStore(
+        width = AccessWidth.W32,
+        pred = 0,
+        base = 1,
+        rs = 0,
+        offset = 0
+      ),
+      Encoding.encodeLoad(
+        width = AccessWidth.W8,
+        rd = 3,
+        base = 1,
+        ext = Extension.Sign,
+        offset = 1
+      ),
+      Encoding.encodeLoad(
+        width = AccessWidth.W16,
+        rd = 4,
+        base = 1,
+        ext = Extension.Zero,
+        offset = 0
+      ),
+      Encoding.encodeLoad(
+        width = AccessWidth.W32,
+        rd = 5,
+        base = 1,
+        ext = Extension.Sign,
+        offset = 0
+      ),
+      Encoding.encodeLoad(
+        width = AccessWidth.W8,
+        rd = 0,
+        base = 1,
+        ext = Extension.Zero,
+        offset = 0
+      ),
+      Encoding.encodeAddi(OperandType.U64, rd = 7, rs1 = 0, imm = 0x108L),
+      Encoding.encodeLoad(
+        width = AccessWidth.W8,
+        rd = 6,
+        base = 7,
+        ext = Extension.Zero,
+        offset = -8
+      ),
+      Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 3, rs2 = 4),
+      Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 31, rs2 = 5),
+      Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 31, rs2 = 6),
+      Encoding.encodeAdd(OperandType.U64, rd = 31, rs1 = 31, rs2 = 0)
+    )
+    val expectedR31 = BigInt("ffffffff810000fd", 16)
+
+    simulate(new FunBox(lsuProgram, expectedR31)) { dut =>
+      dut.io.clockFrequencyHz.poke(2.U)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+
+      var sawLedHigh = false
+      var cycles = 0
+      while (!sawLedHigh && cycles < 120) {
+        if (dut.io.led.peek().litToBoolean) {
+          sawLedHigh = true
+        } else {
+          dut.clock.step()
+          cycles += 1
+        }
+      }
+      assert(sawLedHigh, "io.led never turned on after LSU self-test")
+
+      Seq(true, false, true, false).foreach { expected =>
+        dut.io.led.expect(expected.B)
+        dut.clock.step()
+      }
+    }
+  }
+
   "FunBoxMain.readProgram" should "decode little-endian 8-byte words as unsigned 64-bit BigInts" in {
     withTempFile("funbox-prog", ".bin") { path =>
       // Word 0: 0x8000_0000_0000_0001 (bit 63 = 1)

@@ -30,6 +30,7 @@ config.substitutions.extend(
         ("%fun-as", os.path.join(_bin, "fun-as")),
         ("%fun-disasm", os.path.join(_bin, "fun-disasm")),
         ("%fun-iss", os.path.join(_bin, "fun-iss")),
+        ("%fun-emu", os.path.join(_bin, "fun-emu")),
         ("%FileCheck", _filecheck),
         ("%not", _not),
     ]

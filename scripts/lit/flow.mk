@@ -3,11 +3,11 @@ LIT ?= lit
 FILECHECK ?= FileCheck
 NOT ?= not
 
-LIT_SUITES := isa/tests iss/tests
+LIT_SUITES := isa/tests iss/tests emu/tests
 
 .PHONY: lit-test lit-check lit-clean
 
-lit-test: rust lit-check
+lit-test: rust emu lit-check
 	FILECHECK='$(FILECHECK)' NOT='$(NOT)' $(LIT) $(LIT_SUITES)
 
 lit-check:

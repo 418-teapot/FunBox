@@ -8,7 +8,7 @@ import chisel3._
 import chisel3.util._
 import funbox.core.Core
 import funbox.isa._
-import funbox.mem.SyncRom
+import funbox.mem.{SyncRam, SyncRom}
 
 /** Clock frequency input (Hz) for LED blink timing and self-test status LED. */
 class FunBoxIO extends Bundle {
@@ -16,7 +16,7 @@ class FunBoxIO extends Bundle {
   val led = Output(Bool())
 }
 
-/** Self-testing SoC pairing `Core` with `SyncRom`.
+/** Self-testing SoC pairing `Core` with `SyncRom` and `SyncRam`.
   *
   * Blinks `io.led` at 1 Hz once `rom.io.done` asserts, all `program.length`
   * instructions have retired, and the last `r31` writeback matches
@@ -28,7 +28,9 @@ class FunBox(program: Seq[BigInt], expectedR31: BigInt) extends Module {
 
   private val core = Module(new Core)
   private val rom = Module(new SyncRom(program))
+  private val ram = Module(new SyncRam)
   core.io.imem <> rom.io.imem
+  core.io.dmem <> ram.io.dmem
 
   private val stepCount = RegInit(0.U(log2Ceil(program.length + 1).W))
   private val resultReg = RegInit(0.U(IsaConstants.Xlen.W))
@@ -61,6 +63,23 @@ class FunBox(program: Seq[BigInt], expectedR31: BigInt) extends Module {
   }
 
   io.led := ledReg
+}
+
+/** Shared SystemVerilog emission helper and firtool options. */
+private object VerilogEmitter {
+  private val firtoolOpts = Array(
+    "--disable-layers=Verification",
+    "--lowering-options=" +
+      "disallowLocalVariables,disallowPackedArrays,disallowPortDeclSharing"
+  )
+
+  def emit(outDir: Path, fileName: String)(gen: => RawModule): Unit = {
+    Files.createDirectories(outDir)
+    val sv = ChiselStage.emitSystemVerilog(gen, firtoolOpts = firtoolOpts)
+    val outPath = outDir.resolve(fileName)
+    Files.writeString(outPath, sv)
+    println(s"Verilog written to $outPath")
+  }
 }
 
 /** CLI entry point emitting `FunBox.sv` from a program binary and trace. */
@@ -125,17 +144,17 @@ object FunBoxMain {
     val program = readProgram(Paths.get(args(1)))
     val expectedR31 = readExpectedR31(Paths.get(args(2)))
 
-    Files.createDirectories(outDir)
-
-    val sv = ChiselStage.emitSystemVerilog(
-      new FunBox(program, expectedR31),
-      firtoolOpts = Array(
-        "--disable-layers=Verification",
-        "--lowering-options=disallowLocalVariables,disallowPackedArrays"
-      )
+    VerilogEmitter.emit(outDir, "FunBox.sv")(
+      new FunBox(program, expectedR31)
     )
-    Files.writeString(outDir.resolve("FunBox.sv"), sv)
+  }
+}
 
-    println(s"Verilog written to ${outDir.resolve("FunBox.sv")}")
+/** CLI entry point emitting standalone `Core.sv` without embedded ROM/RAM. */
+object CoreMain {
+  def main(args: Array[String]): Unit = {
+    require(args.length == 1, "Usage: CoreMain <output-directory>")
+    val outDir = Paths.get(args(0))
+    VerilogEmitter.emit(outDir, "Core.sv")(new Core)
   }
 }

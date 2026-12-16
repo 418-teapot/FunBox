@@ -67,3 +67,40 @@ add.gpr.u64      r31, r31, r25
 add.gpr.u64      r31, r31, r26
 add.gpr.u64      r31, r31, r27
 add.gpr.u64      r31, r31, r28
+
+# 8. Load / Store self-test (u8/s8/u16/s16/u32/s32/u64, +/- offsets, @pt/@p0, load->r0)
+addi.gpr.u64     r32, r0,  0x200         # base address 0x200
+addi.gpr.u64     r33, r0,  0x80ff807f    # 32-bit pattern (7f 80 ff 80)
+add.gpr.u64      r34, r26, r33           # r34 = 0xffff_ffff_80ff_807f
+@pt store.gpr.generic.u64 [r32],      r34 # 0x200..0x207 = 7f 80 ff 80 ff ff ff ff
+@pt store.gpr.generic.u64 [r32+8],    r0  # clear 0x208..0x20f before sub-word writes
+@pt store.gpr.generic.u64 [r32+16],   r0  # clear 0x210..0x217 before sub-word writes
+@pt store.gpr.generic.u32 [r32+8],    r33 # 0x208..0x20b = 7f 80 ff 80
+@pt store.gpr.generic.u16 [r32+12],   r33 # 0x20c..0x20d = 7f 80
+@pt store.gpr.generic.u8  [r32+15],   r33 # 0x20f = 7f (0x20e remains 00)
+@p0 store.gpr.generic.u64 [r32],      r0  # skipped by false predicate
+addi.gpr.u64     r35, r0,  0x220         # base2 = 0x220
+@pt store.gpr.generic.u16 [r35-16],   r14 # negative offset -> 0x210..0x211 = ff 7f
+
+@pt load.gpr.generic.u8   r36, [r32+1]   # 0x0000_0000_0000_0080
+@pt load.gpr.generic.s8   r37, [r32+1]   # 0xffff_ffff_ffff_ff80
+@pt load.gpr.generic.u16  r38, [r32+2]   # 0x0000_0000_0000_80ff
+@pt load.gpr.generic.s16  r39, [r32+2]   # 0xffff_ffff_ffff_80ff
+@pt load.gpr.generic.u32  r40, [r32+8]   # 0x0000_0000_80ff_807f
+@pt load.gpr.generic.s32  r41, [r32+8]   # 0xffff_ffff_80ff_807f
+@pt load.gpr.generic.u64  r42, [r32]     # 0xffff_ffff_80ff_807f
+@pt load.gpr.generic.u32  r43, [r32+12]  # 0x0000_0000_7f00_807f (sub-word merge)
+@pt load.gpr.generic.s16  r44, [r35-16]  # 0x0000_0000_0000_7fff (neg offset)
+@p0 load.gpr.generic.u64  r36, [r32]     # skipped; r36 stays 0x80
+@pt load.gpr.generic.u64  r0,  [r32]     # reads memory, keeps r0 = 0
+
+add.gpr.u64      r31, r31, r36
+add.gpr.u64      r31, r31, r37
+add.gpr.u64      r31, r31, r38
+add.gpr.u64      r31, r31, r39
+add.gpr.u64      r31, r31, r40
+add.gpr.u64      r31, r31, r41
+add.gpr.u64      r31, r31, r42
+add.gpr.u64      r31, r31, r43
+add.gpr.u64      r31, r31, r44
+add.gpr.u64      r31, r31, r0

@@ -22,7 +22,8 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let args::Arguments { input, output } = args::read(USAGE)?;
+    let args::Arguments { input, output } = args::read(USAGE, false)?;
+    let output = output.ok_or_else(|| USAGE.to_owned())?;
     let bytes = fs::read(&input)
         .map_err(|error| format!("cannot read {}: {error}", input.display()))?;
     let instructions = bytecode::decode(&bytes)

@@ -94,8 +94,6 @@ class DecoderSpec extends AnyFlatSpec {
       val nonIntWords = Seq(
         fpAdd,
         boolAddi,
-        loadGolden,
-        storeGolden,
         BigInt(0)
       )
 
@@ -105,6 +103,61 @@ class DecoderSpec extends AnyFlatSpec {
         dut.io.out.func.expect(FuncType.None)
         dut.io.out.wbEn.expect(false.B)
       }
+    }
+  }
+
+  it should "decode LOAD into FuncType.Lsu with MemCtrl and mask wbEn when rd == 0" in {
+    simulate(new Decoder) { dut =>
+      dut.io.word.poke(loadGolden.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Lsu)
+      dut.io.out.rd.expect(7.U)
+      dut.io.out.rs1.expect(2.U)
+      dut.io.out.wbEn.expect(true.B)
+      dut.io.out.mem.isStore.expect(false.B)
+      dut.io.out.mem.space.expect(AddressSpace.Global.U)
+      dut.io.out.mem.accessWidth.expect(AccessWidth.W16.U)
+      dut.io.out.mem.cache.expect(CachePolicy.Cg.U)
+      dut.io.out.mem.pred.expect(3.U)
+      dut.io.out.mem.ext.expect(true.B)
+      dut.io.out.mem.offset.expect("hfffff0".U)
+
+      val loadR0 = Encoding.encodeLoad(
+        space = AddressSpace.Generic,
+        width = AccessWidth.W8,
+        cache = CachePolicy.Ca,
+        pred = IsaConstants.PredTrue,
+        rd = 0,
+        base = 5,
+        ext = Extension.Zero,
+        offset = 12
+      )
+      dut.io.word.poke(loadR0.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Lsu)
+      dut.io.out.rd.expect(0.U)
+      dut.io.out.rs1.expect(5.U)
+      dut.io.out.wbEn.expect(false.B)
+      dut.io.out.mem.isStore.expect(false.B)
+      dut.io.out.mem.ext.expect(false.B)
+      dut.io.out.mem.offset.expect(12.U)
+    }
+  }
+
+  it should "decode STORE into FuncType.Lsu with isStore = true and wbEn = false" in {
+    simulate(new Decoder) { dut =>
+      dut.io.word.poke(storeGolden.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Lsu)
+      dut.io.out.rs1.expect(4.U)
+      dut.io.out.rs2.expect(9.U)
+      dut.io.out.wbEn.expect(false.B)
+      dut.io.out.mem.isStore.expect(true.B)
+      dut.io.out.mem.space.expect(AddressSpace.Shared.U)
+      dut.io.out.mem.accessWidth.expect(AccessWidth.W32.U)
+      dut.io.out.mem.cache.expect(CachePolicy.Wt.U)
+      dut.io.out.mem.pred.expect(IsaConstants.PredTrue.U)
+      dut.io.out.mem.offset.expect(64.U)
     }
   }
 }

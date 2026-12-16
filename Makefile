@@ -4,7 +4,7 @@ else
 COURSIER_ROOT ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/coursier
 endif
 
-FLOWS := funbox rust fpga tools lit
+FLOWS := funbox rust emu fpga tools lit
 
 FPGA_TOOL_TARGETS := fpga fpga-synth fpga-pnr fpga-bitstream \
 	fpga-program fpga-check
@@ -16,11 +16,11 @@ AVAILABLE_BOARDS := $(notdir $(wildcard boards/*))
 .PHONY: all build test check format clean expunge
 
 all: check build test
-build: rust funbox $(if $(BOARD),fpga)
-test: funbox-test rust-test tools-test lit-test
-check: funbox-check rust-check tools-check $(if $(BOARD),fpga-check)
-format: funbox-format rust-format tools-format
-clean: funbox-clean rust-clean fpga-clean lit-clean
+build: rust funbox emu $(if $(BOARD),fpga)
+test: funbox-test rust-test emu-test tools-test lit-test
+check: funbox-check rust-check emu-check tools-check $(if $(BOARD),fpga-check)
+format: funbox-format rust-format emu-format tools-format
+clean: funbox-clean rust-clean emu-clean fpga-clean lit-clean
 
 expunge: clean
 	rm -rf -- "$(COURSIER_ROOT)"

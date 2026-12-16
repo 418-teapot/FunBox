@@ -7,6 +7,7 @@
 
 pub mod asm;
 pub mod bytecode;
+pub mod verify;
 
 mod instruction;
 mod registers;
