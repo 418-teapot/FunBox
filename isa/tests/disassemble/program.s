@@ -4,7 +4,7 @@
 
 # CHECK-NOT: {{.}}
 # CHECK: add.gpr.u64 r1, r2, r3
-# CHECK-NEXT: addi.gpr.f32.rne.sat r4, r5, 0x00000010
+# CHECK-NEXT: add.gpr.f32.rne.sat r4, r5, 0x00000010
 # CHECK-NEXT: @p0 load.gpr.global.s32 r1, [r2+4]
 # CHECK-NEXT: load.gpr.global.s64.cv r2, [r1]
 # CHECK-NEXT: @p0 store.gpr.global.u32 [r2+4], r1

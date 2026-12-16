@@ -3,7 +3,7 @@ mod store;
 mod template;
 
 use crate::asm::{self, SourceErrorKind as Kind};
-use crate::test::{TestResult, assert_error, sample};
+use crate::test::{AddForm, TestResult, assert_error, sample};
 use crate::{FieldKind, Instruction, RoundingMode, Type};
 
 fn all_reserved_bits(instruction: &Instruction) -> u64 {
@@ -23,15 +23,15 @@ fn the_tools_round_trip_the_documented_words() -> TestResult {
     // The canonical text, then the word of the documented layout.
     let cases = [
         ("add.gpr.u64 r1, r2, r3", 0x0080_0042_0c00_0000_u64),
-        ("addi.gpr.u64 r1, r2, 0xdeadbeef", 0x0100_0042_dead_beef),
-        ("addi.gpr.u64 r1, r2, 0xffffffff", 0x0100_0042_ffff_ffff),
+        ("add.gpr.u64 r1, r2, 0xdeadbeef", 0x0100_0042_dead_beef),
+        ("add.gpr.u64 r1, r2, 0xffffffff", 0x0100_0042_ffff_ffff),
         ("add.gpr.f32.rne.sat r5, r6, r7", 0x00a0_c146_1c00_0000),
         (
-            "addi.gpr.s32.rtz r63, r62, 0xffffffff",
+            "add.gpr.s32.rtz r63, r62, 0xffffffff",
             0x010d_0ffe_ffff_ffff,
         ),
         (
-            "addi.gpr.u8.rup.sat r0, r1, 0x80000000",
+            "add.gpr.u8.rup.sat r0, r1, 0x80000000",
             0x011a_4001_8000_0000,
         ),
     ];
@@ -63,7 +63,7 @@ fn comments_blank_lines_and_blanks_stay_out_of_the_way() -> TestResult {
 # A whole line of comment, at the start of the file.
 \tadd.gpr.u64   r1 ,\tr2,   r3   # and a comment after the operands
 
-  addi.gpr.u8.rup.sat r0,r1,0x7f
+  add.gpr.u8.rup.sat r0,r1,0x7f
 # A last comment, with the file ending after it.
 ";
 
@@ -71,7 +71,7 @@ fn comments_blank_lines_and_blanks_stay_out_of_the_way() -> TestResult {
 
     assert_eq!(
         asm::disassemble(&instructions),
-        "add.gpr.u64 r1, r2, r3\naddi.gpr.u8.rup.sat r0, r1, 0x0000007f\n"
+        "add.gpr.u64 r1, r2, r3\nadd.gpr.u8.rup.sat r0, r1, 0x0000007f\n"
     );
 
     Ok(())
@@ -79,14 +79,14 @@ fn comments_blank_lines_and_blanks_stay_out_of_the_way() -> TestResult {
 
 #[test]
 fn reserved_bits_come_back_zero() -> TestResult {
-    for name in ["add", "addi"] {
-        let instruction = sample(name, Type::F32, RoundingMode::Rne, true)?;
+    for form in [AddForm::Register, AddForm::Immediate] {
+        let instruction = sample(form, Type::F32, RoundingMode::Rne, true)?;
         let decoded = crate::decode(all_reserved_bits(&instruction))?;
 
         assert_ne!(
             decoded.word(),
             instruction.word(),
-            "{name} carries no reserved bits"
+            "{form:?} add carries no reserved bits"
         );
 
         let text = asm::text(&decoded);
@@ -95,7 +95,7 @@ fn reserved_bits_come_back_zero() -> TestResult {
         assert_eq!(
             assembled[0].word(),
             instruction.word(),
-            "the text {text:?} of {name} with its reserved bits set"
+            "the text {text:?} of {form:?} add with its reserved bits set"
         );
     }
 

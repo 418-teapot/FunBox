@@ -17,7 +17,7 @@ class DecoderSpec extends AnyFlatSpec {
   //   rs2=29 << 26      = 0x0000_0000_7400_0000
   private val addGolden = BigInt("008c414c74000000", 16)
 
-  // addi.gpr.u64.rne r63, r1, 0xdeadbeef:
+  // add.gpr.u64.rne r63, r1, 0xdeadbeef:
   //   opcode=0x02 << 55 = 0x0100_0000_0000_0000
   //   type=U64(0) << 50 = 0x0000_0000_0000_0000
   //   rounding=1 << 47  = 0x0000_8000_0000_0000

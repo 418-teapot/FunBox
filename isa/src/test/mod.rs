@@ -10,22 +10,30 @@ use crate::{
 /// What a test returns.
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// Builds an instruction of `name` with the given type, rounding mode and
-/// flag.
+/// Which operand form of `add` a test fixture builds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AddForm {
+    /// The two-register form (`rs1`, `rs2`).
+    Register,
+    /// The register-immediate form (`rs1`, `imm`).
+    Immediate,
+}
+
+/// Builds an `add` instruction of `form` with the given type, rounding mode
+/// and flag.
 pub fn sample(
-    name: &str,
+    form: AddForm,
     kind: Type,
     rounding: RoundingMode,
     sat: bool,
 ) -> Result<Instruction, Box<dyn std::error::Error>> {
-    let operand = if name == "add" {
-        ("rs2", Value::Gpr(42))
-    } else {
-        ("imm", Value::Immediate(0xdead_beef))
+    let operand = match form {
+        AddForm::Register => ("rs2", Value::Gpr(42)),
+        AddForm::Immediate => ("imm", Value::Immediate(0xdead_beef)),
     };
 
     build(
-        name,
+        "add",
         &[
             ("type", Value::Type(kind)),
             ("rounding", Value::Rounding(rounding)),
@@ -61,13 +69,22 @@ pub fn assert_error(
     Ok(())
 }
 
-/// The instruction the ISA must define under `name`.
+/// The unique instruction the ISA must define under `name`.
 pub fn spec(
     name: &str,
 ) -> Result<&'static InstructionSpec, Box<dyn std::error::Error>> {
-    crate::find(name).ok_or_else(|| -> Box<dyn std::error::Error> {
+    let mut found = crate::find(name);
+    let first = found.next().ok_or_else(|| -> Box<dyn std::error::Error> {
         format!("the ISA lacks {name}").into()
-    })
+    })?;
+
+    if found.next().is_some() {
+        return Err(
+            format!("the ISA defines multiple {name} instructions").into()
+        );
+    }
+
+    Ok(first)
 }
 
 /// A test format with a three-bit predicate and a general-purpose register,

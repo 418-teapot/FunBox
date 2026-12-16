@@ -2,7 +2,7 @@ use super::{Runner, Step, Writeback};
 use crate::execute::ExecuteError;
 use crate::memory::{Memory, MemoryAccess, MemoryOp};
 use crate::regs::Regs;
-use isa::test_utils::{LoadFields, StoreFields, add, addi, load, store};
+use isa::test_utils::{LoadFields, StoreFields, add, add_imm, load, store};
 use isa::{
     AccessWidth, AddressSpace, CachePolicy, Extension, PREDICATE_TRUE,
     RoundingMode, Type,
@@ -18,10 +18,10 @@ fn writeback(register: usize, value: u64) -> Writeback {
 fn program_steps_record_every_writeback() -> TestResult {
     let program = [
         // A write to `r0` is discarded and records nothing.
-        addi(Type::U64, RoundingMode::None, false, 0, 0, 5)?,
+        add_imm(Type::U64, RoundingMode::None, false, 0, 0, 5)?,
         // A write of the value already held still records the write.
-        addi(Type::U64, RoundingMode::None, false, 1, 0, 0)?,
-        addi(Type::U64, RoundingMode::None, false, 1, 1, 3)?,
+        add_imm(Type::U64, RoundingMode::None, false, 1, 0, 0)?,
+        add_imm(Type::U64, RoundingMode::None, false, 1, 1, 3)?,
         add(Type::U64, RoundingMode::None, false, 2, 1, 1)?,
     ];
     let expected = [
@@ -75,7 +75,7 @@ fn program_steps_record_every_writeback() -> TestResult {
 
 #[test]
 fn failing_step_reports_its_position_without_advancing() -> TestResult {
-    let good = addi(Type::U64, RoundingMode::None, false, 1, 0, 1)?;
+    let good = add_imm(Type::U64, RoundingMode::None, false, 1, 0, 1)?;
     let bad = add(Type::Bool, RoundingMode::None, true, 2, 1, 1)?;
     let mut runner = Runner::reset();
 
@@ -126,7 +126,7 @@ fn runner_with_memory_executes_loads_and_records_memory_access() -> TestResult {
     let mut runner = Runner::with_memory(memory.clone());
     assert_eq!(runner.memory(), &memory);
 
-    let set_base = addi(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
+    let set_base = add_imm(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
     let ld_s16 = load(LoadFields {
         space: AddressSpace::Global,
         width: AccessWidth::W16,
@@ -205,9 +205,9 @@ fn runner_executes_stores_and_reads_back_mutated_memory() -> TestResult {
     memory.load(AddressSpace::Global, 0x1000, &[0; 8])?;
 
     let mut runner = Runner::with_memory(memory);
-    let set_base = addi(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
+    let set_base = add_imm(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
     let set_val =
-        addi(Type::U64, RoundingMode::None, false, 2, 0, 0x1234_5678)?;
+        add_imm(Type::U64, RoundingMode::None, false, 2, 0, 0x1234_5678)?;
     let st_w16 = store(StoreFields {
         space: AddressSpace::Global,
         width: AccessWidth::W16,
@@ -276,7 +276,7 @@ fn failing_store_step_leaves_state_unchanged() -> TestResult {
     memory.load(AddressSpace::Global, 0x1000, &[0xaa, 0xbb, 0xcc])?;
 
     let mut runner = Runner::with_memory(memory.clone());
-    let set_base = addi(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
+    let set_base = add_imm(Type::U64, RoundingMode::None, false, 1, 0, 0x1000)?;
     runner.step(&set_base)?;
 
     let bad_store = store(StoreFields {

@@ -9,7 +9,7 @@
 # CHECK-SAME: "offset":0,
 # CHECK-SAME: "pc":"0000000000000000",
 # CHECK-SAME: "word":"0100004000000005",
-# CHECK-SAME: "asm":"addi.gpr.u64 r1, r0, 0x00000005",
+# CHECK-SAME: "asm":"add.gpr.u64 r1, r0, 0x00000005",
 # CHECK-SAME: "writes":{"r1":"0000000000000005"},
 # CHECK-SAME: "memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step",
@@ -25,7 +25,7 @@
 # CHECK-SAME: "offset":16,
 # CHECK-SAME: "pc":"0000000000000010",
 # CHECK-SAME: "word":"0100000200000000",
-# CHECK-SAME: "asm":"addi.gpr.u64 r0, r2, 0x00000000",
+# CHECK-SAME: "asm":"add.gpr.u64 r0, r2, 0x00000000",
 # CHECK-SAME: "writes":{},
 # CHECK-SAME: "memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"final",

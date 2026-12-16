@@ -131,7 +131,7 @@ pub fn execute(
     memory: &mut Memory,
 ) -> Result<Effect, ExecuteError> {
     match instruction.spec().operation {
-        Operation::Add | Operation::Addi => execute_add(instruction, regs),
+        Operation::Add => execute_add(instruction, regs),
         Operation::Load => execute_load(instruction, regs, memory),
         Operation::Store => execute_store(instruction, regs, memory),
     }
@@ -160,22 +160,12 @@ fn execute_add(
                 .ok_or(ExecuteError::MissingField(RS1))?,
         ),
     );
-    let rhs = match instruction.spec().operation {
-        Operation::Add => Operand::Register(
-            regs.read_gpr(
-                instruction
-                    .gpr_of(RS2)
-                    .ok_or(ExecuteError::MissingField(RS2))?,
-            ),
-        ),
-        Operation::Addi => Operand::Immediate(
-            instruction
-                .immediate_of(IMM)
-                .ok_or(ExecuteError::MissingField(IMM))?,
-        ),
-        Operation::Load | Operation::Store => {
-            return Err(ExecuteError::MissingField(TYPE));
-        }
+    let rhs = if let Some(rs2) = instruction.gpr_of(RS2) {
+        Operand::Register(regs.read_gpr(rs2))
+    } else if let Some(imm) = instruction.immediate_of(IMM) {
+        Operand::Immediate(imm)
+    } else {
+        return Err(ExecuteError::MissingField(RS2));
     };
     let value = add(kind, rounding, lhs, rhs, sat)?;
 

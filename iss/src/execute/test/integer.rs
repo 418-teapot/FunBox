@@ -2,7 +2,7 @@ use super::TestResult;
 use crate::execute::execute;
 use crate::memory::Memory;
 use crate::regs::Regs;
-use isa::test_utils::{add, addi};
+use isa::test_utils::{add, add_imm};
 use isa::{RoundingMode, Type};
 
 #[test]
@@ -29,27 +29,27 @@ fn integer_addition_ignores_the_rounding_mode() -> TestResult {
             regs.write_gpr(2, rhs);
 
             let register_form = add(kind, rounding, false, 3, 1, 2)?;
-            let immediate_form = addi(kind, rounding, false, 3, 1, imm)?;
+            let immediate_form = add_imm(kind, rounding, false, 3, 1, imm)?;
 
             let mut memory = Memory::new();
 
             assert!(
                 execute(&register_form, &mut regs, &mut memory).is_ok(),
-                "{kind:?} {rounding:?} add failed"
+                "{kind:?} {rounding:?} add (rr) failed"
             );
             assert_eq!(
                 regs.read_gpr(3),
                 expected,
-                "{kind:?} {rounding:?} add gave the wrong result"
+                "{kind:?} {rounding:?} add (rr) gave the wrong result"
             );
             assert!(
                 execute(&immediate_form, &mut regs, &mut memory).is_ok(),
-                "{kind:?} {rounding:?} addi failed"
+                "{kind:?} {rounding:?} add (ri) failed"
             );
             assert_eq!(
                 regs.read_gpr(3),
                 expected,
-                "{kind:?} {rounding:?} addi gave the wrong result"
+                "{kind:?} {rounding:?} add (ri) gave the wrong result"
             );
         }
     }
@@ -88,14 +88,18 @@ fn overlapping_operands_read_the_original_values() -> TestResult {
 
         regs.write_gpr(1, lhs);
 
-        let instruction = addi(kind, RoundingMode::None, false, rd, rs1, imm)?;
+        let instruction =
+            add_imm(kind, RoundingMode::None, false, rd, rs1, imm)?;
         let result = execute(&instruction, &mut regs, &mut Memory::new());
 
-        assert!(result.is_ok(), "{kind:?} addi r{rd}, r{rs1} failed");
+        assert!(
+            result.is_ok(),
+            "{kind:?} add r{rd}, r{rs1}, {imm:#x} failed"
+        );
         assert_eq!(
             regs.read_gpr(rd),
             expected,
-            "{kind:?} addi r{rd}, r{rs1}, {imm:#x} gave the wrong result"
+            "{kind:?} add r{rd}, r{rs1}, {imm:#x} gave the wrong result"
         );
     }
 
@@ -181,7 +185,8 @@ fn u64_immediate_zero_extends_and_wraps_or_saturates() -> TestResult {
 
         regs.write_gpr(1, lhs);
 
-        let instruction = addi(Type::U64, RoundingMode::None, sat, 3, 1, imm)?;
+        let instruction =
+            add_imm(Type::U64, RoundingMode::None, sat, 3, 1, imm)?;
         let result = execute(&instruction, &mut regs, &mut Memory::new());
 
         assert!(result.is_ok(), "{lhs:#x} + {imm:#x} (sat {sat}) failed");
@@ -211,7 +216,8 @@ fn s64_immediate_sign_extends_and_wraps_or_saturates() -> TestResult {
 
         regs.write_gpr(1, u64::from_ne_bytes(lhs.to_ne_bytes()));
 
-        let instruction = addi(Type::S64, RoundingMode::None, sat, 3, 1, imm)?;
+        let instruction =
+            add_imm(Type::S64, RoundingMode::None, sat, 3, 1, imm)?;
         let result = execute(&instruction, &mut regs, &mut Memory::new());
 
         assert!(result.is_ok(), "{lhs} + {imm:#x} (sat {sat}) failed");
@@ -247,7 +253,7 @@ fn add_result(
     Ok(regs.read_gpr(3))
 }
 
-fn addi_result(
+fn add_imm_result(
     kind: Type,
     sat: bool,
     lhs: u64,
@@ -257,7 +263,7 @@ fn addi_result(
 
     regs.write_gpr(1, lhs);
 
-    let instruction = addi(kind, RoundingMode::None, sat, 3, 1, imm)?;
+    let instruction = add_imm(kind, RoundingMode::None, sat, 3, 1, imm)?;
     let result = execute(&instruction, &mut regs, &mut Memory::new());
 
     assert!(
@@ -311,7 +317,7 @@ fn s8_immediate_reads_the_low_byte_and_sign_extends() -> TestResult {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::S8, sat, lhs, imm)?,
+            add_imm_result(Type::S8, sat, lhs, imm)?,
             expected,
             "s8 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
@@ -342,7 +348,7 @@ fn u8_addition_reads_the_low_byte_and_zero_extends() -> TestResult {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::U8, sat, lhs, imm)?,
+            add_imm_result(Type::U8, sat, lhs, imm)?,
             expected,
             "u8 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
@@ -382,7 +388,7 @@ fn s16_addition_reads_the_low_halfword_and_sign_extends() -> TestResult {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::S16, sat, lhs, imm)?,
+            add_imm_result(Type::S16, sat, lhs, imm)?,
             expected,
             "s16 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
@@ -414,7 +420,7 @@ fn u16_addition_reads_the_low_halfword_and_zero_extends() -> TestResult {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::U16, sat, lhs, imm)?,
+            add_imm_result(Type::U16, sat, lhs, imm)?,
             expected,
             "u16 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
@@ -453,7 +459,7 @@ fn s32_addition_reads_the_low_word_and_sign_extends() -> TestResult {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::S32, sat, lhs, imm)?,
+            add_imm_result(Type::S32, sat, lhs, imm)?,
             expected,
             "s32 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );
@@ -485,7 +491,7 @@ fn u32_addition_reads_the_low_word_and_zero_extends() -> TestResult {
 
     for (lhs, imm, sat, expected) in cases {
         assert_eq!(
-            addi_result(Type::U32, sat, lhs, imm)?,
+            add_imm_result(Type::U32, sat, lhs, imm)?,
             expected,
             "u32 {lhs:#x} + {imm:#x} (sat {sat}) gave the wrong result"
         );

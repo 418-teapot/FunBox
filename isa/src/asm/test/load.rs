@@ -254,13 +254,13 @@ fn invalid_load_modifiers_report_column() -> TestResult {
             Kind::UnknownInstruction("loadx".to_owned()),
         ),
         (
-            "addi.gpr.b8 r1, r2, 0x0",
-            10,
+            "add.gpr.b8 r1, r2, 0x0",
+            9,
             Kind::UnknownType("b8".to_owned()),
         ),
         (
-            "addi.gpr.i32 r1, r2, 0x0",
-            10,
+            "add.gpr.i32 r1, r2, 0x0",
+            9,
             Kind::UnknownType("i32".to_owned()),
         ),
     ];

@@ -1,7 +1,7 @@
 use crate::asm::cursor::Cursor;
 use crate::asm::template::{Mismatch, Template};
 use crate::asm::{self, SourceErrorKind as Kind};
-use crate::test::{PREDICATED_OP, TestResult, assert_error, sample};
+use crate::test::{AddForm, PREDICATED_OP, TestResult, assert_error, sample};
 use crate::{Instruction, PREDICATE_TRUE, RoundingMode, Type};
 
 fn read(source: &str) -> Result<Instruction, Mismatch> {
@@ -34,8 +34,8 @@ fn every_type_rounding_and_flag_survives_the_text() -> TestResult {
     for kind in Type::ALL.iter().copied() {
         for rounding in RoundingMode::ALL.iter().copied() {
             for sat in [false, true] {
-                for name in ["add", "addi"] {
-                    let instruction = sample(name, kind, rounding, sat)?;
+                for form in [AddForm::Register, AddForm::Immediate] {
+                    let instruction = sample(form, kind, rounding, sat)?;
                     let text = asm::text(&instruction);
                     let assembled = asm::assemble(&text)?;
 
@@ -53,10 +53,7 @@ fn every_type_rounding_and_flag_survives_the_text() -> TestResult {
                     // The default rounding mode and flag stay out of the
                     // canonical text.
                     assert!(
-                        text.starts_with(&format!(
-                            "{name}.gpr.{}",
-                            kind.name()
-                        )),
+                        text.starts_with(&format!("add.gpr.{}", kind.name())),
                         "the text {text:?} of {kind:?}"
                     );
                     assert!(
@@ -84,7 +81,8 @@ fn every_type_rounding_and_flag_survives_the_text() -> TestResult {
 #[test]
 fn the_modifiers_follow_the_order_of_the_template() -> TestResult {
     // The type, then the rounding mode, then the flag: `{type}{rounding}{sat}`.
-    let instruction = sample("add", Type::F16, RoundingMode::Rmm, true)?;
+    let instruction =
+        sample(AddForm::Register, Type::F16, RoundingMode::Rmm, true)?;
 
     assert_eq!(asm::text(&instruction), "add.gpr.f16.rmm.sat r63, r17, r42");
 
@@ -112,7 +110,7 @@ fn immediates_read_as_decimal_or_hexadecimal() -> TestResult {
     ];
 
     for (written, value) in cases {
-        let source = format!("addi.gpr.u64 r1, r2, {written}");
+        let source = format!("add.gpr.u64 r1, r2, {written}");
         let instructions = asm::assemble(&source)?;
 
         assert_eq!(
@@ -127,7 +125,7 @@ fn immediates_read_as_decimal_or_hexadecimal() -> TestResult {
         );
         assert_eq!(
             asm::text(&instructions[0]),
-            format!("addi.gpr.u64 r1, r2, 0x{value:08x}"),
+            format!("add.gpr.u64 r1, r2, 0x{value:08x}"),
             "the text of {source:?}"
         );
     }
@@ -188,6 +186,12 @@ fn the_operand_errors_state_the_line_and_the_column() -> TestResult {
             Kind::RegisterOutOfRange("r64".to_owned()),
         ),
         (
+            "add.gpr.u64 r99999999999999999999999999, r2, r3",
+            1,
+            13,
+            Kind::RegisterOutOfRange("r99999999999999999999999999".to_owned()),
+        ),
+        (
             "add.gpr.u64 r1,, r2",
             1,
             16,
@@ -208,45 +212,45 @@ fn the_immediate_errors_state_the_line_and_the_column() -> TestResult {
     // Source, line, column, and what is wrong with it.
     let cases = [
         (
-            "addi.gpr.u64 r1, r2, 0xgg",
+            "add.gpr.u64 r1, r2, 0xgg",
             1,
-            22,
+            21,
             Kind::InvalidImmediate("0xgg".to_owned()),
         ),
         (
-            "addi.gpr.u64 r1, r2, 0x",
+            "add.gpr.u64 r1, r2, 0x",
             1,
-            22,
+            21,
             Kind::InvalidImmediate("0x".to_owned()),
         ),
         (
-            "addi.gpr.u64 r1, r2, 1e3",
+            "add.gpr.u64 r1, r2, 1e3",
             1,
-            22,
+            21,
             Kind::InvalidImmediate("1e3".to_owned()),
         ),
         (
-            "addi.gpr.u64 r1, r2, 4294967296",
+            "add.gpr.u64 r1, r2, 4294967296",
             1,
-            22,
+            21,
             Kind::ImmediateOutOfRange("4294967296".to_owned()),
         ),
         (
-            "addi.gpr.u64 r1, r2, -2147483649",
+            "add.gpr.u64 r1, r2, -2147483649",
             1,
-            22,
+            21,
             Kind::ImmediateOutOfRange("-2147483649".to_owned()),
         ),
         (
-            "addi.gpr.u64 r1, r2, 0x100000000",
+            "add.gpr.u64 r1, r2, 0x100000000",
             1,
-            22,
+            21,
             Kind::ImmediateOutOfRange("0x100000000".to_owned()),
         ),
         (
-            "addi.gpr.u64 r1, r2, 99999999999999999999999999",
+            "add.gpr.u64 r1, r2, 99999999999999999999999999",
             1,
-            22,
+            21,
             Kind::ImmediateOutOfRange("99999999999999999999999999".to_owned()),
         ),
     ];
@@ -289,10 +293,14 @@ fn predicate_operands_read_and_write_their_canonical_text() -> TestResult {
 fn the_predicate_operand_errors_state_the_column() -> TestResult {
     // Source, and what is wrong with it. The operand starts at the
     // twelfth column.
-    let cases: [(&str, Kind); 3] = [
+    let cases: [(&str, Kind); 4] = [
         (
             "predicated p7, r0",
             Kind::RegisterOutOfRange("p7".to_owned()),
+        ),
+        (
+            "predicated p99999999999999999999999999, r0",
+            Kind::RegisterOutOfRange("p99999999999999999999999999".to_owned()),
         ),
         ("predicated r1, r0", Kind::InvalidRegister("r1".to_owned())),
         ("predicated pd, r0", Kind::InvalidRegister("pd".to_owned())),
@@ -303,6 +311,85 @@ fn the_predicate_operand_errors_state_the_column() -> TestResult {
 
         assert_eq!(position + 1, 12, "the column of {source:?}");
         assert_eq!(kind, expected, "the error of {source:?}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn add_overloads_report_precise_errors_for_third_operand_and_trailing_text()
+-> TestResult {
+    let cases = [
+        (
+            "add.gpr.u64 r1, r2, r64",
+            1,
+            21,
+            Kind::RegisterOutOfRange("r64".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, r99999999999999999999999999",
+            1,
+            21,
+            Kind::RegisterOutOfRange("r99999999999999999999999999".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, p0",
+            1,
+            21,
+            Kind::InvalidRegister("p0".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, pt",
+            1,
+            21,
+            Kind::InvalidRegister("pt".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, 0xgg",
+            1,
+            21,
+            Kind::InvalidImmediate("0xgg".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, foo",
+            1,
+            21,
+            Kind::InvalidImmediate("foo".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, 4294967296",
+            1,
+            21,
+            Kind::ImmediateOutOfRange("4294967296".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, -2147483649",
+            1,
+            21,
+            Kind::ImmediateOutOfRange("-2147483649".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, 0x10,",
+            1,
+            25,
+            Kind::TrailingText(",".to_owned()),
+        ),
+        (
+            "add.gpr.u64 r1, r2, 0x10 extra",
+            1,
+            26,
+            Kind::TrailingText("extra".to_owned()),
+        ),
+        (
+            "@p0 add.gpr.u64 r1, r2, 0x10",
+            1,
+            1,
+            Kind::UnexpectedPredicate("add".to_owned()),
+        ),
+    ];
+
+    for (source, line, column, kind) in cases {
+        assert_error(source, line, column, &kind)?;
     }
 
     Ok(())

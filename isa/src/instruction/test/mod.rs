@@ -4,8 +4,10 @@ mod spec;
 mod store;
 
 use super::format::width_mask;
-use crate::test::{PREDICATED_OP, TestResult, spec};
-use crate::test_utils::{LoadFields, StoreFields, add, addi, load, store};
+use crate::instruction::spec::{ADD_RI, ADD_RR};
+use crate::test::PREDICATED_OP;
+use crate::test::TestResult;
+use crate::test_utils::{LoadFields, StoreFields, add, add_imm, load, store};
 use crate::{
     AccessWidth, AddressSpace, CachePolicy, Error, Extension, FieldKind,
     FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS, Instruction,
@@ -86,7 +88,7 @@ fn unmapped_code(field: &FieldSpec) -> Option<u64> {
 fn words_match_the_documented_layout() -> TestResult {
     let register_form = add(Type::U64, RoundingMode::None, false, 1, 2, 3)?;
     let immediate_form =
-        addi(Type::U64, RoundingMode::None, false, 1, 2, 0xdead_beef)?;
+        add_imm(Type::U64, RoundingMode::None, false, 1, 2, 0xdead_beef)?;
 
     // opcode 0x01 at bit 55, rd at 38, rs1 at 32, rs2 at 26.
     assert_eq!(register_form.word(), 0x0080_0042_0c00_0000);
@@ -141,7 +143,7 @@ fn every_type_rounding_and_saturation_round_trips() -> TestResult {
             for sat in [false, true] {
                 let samples = [
                     add(kind, rounding, sat, last, 17, 42)?,
-                    addi(kind, rounding, sat, last, 17, 0xdead_beef)?,
+                    add_imm(kind, rounding, sat, last, 17, 0xdead_beef)?,
                 ];
 
                 for instruction in samples {
@@ -158,7 +160,7 @@ fn every_type_rounding_and_saturation_round_trips() -> TestResult {
 fn immediates_keep_their_raw_bits() -> TestResult {
     for imm in [0, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, 0xffff_ffff] {
         let instruction =
-            addi(Type::U64, RoundingMode::None, false, 5, 6, imm)?;
+            add_imm(Type::U64, RoundingMode::None, false, 5, 6, imm)?;
 
         assert_eq!(instruction.immediate_of("imm"), Some(imm));
         assert_round_trip(&instruction)?;
@@ -191,7 +193,7 @@ fn every_general_purpose_register_round_trips() -> TestResult {
 fn unmapped_field_values_do_not_decode() -> TestResult {
     let samples = [
         add(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
-        addi(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
+        add_imm(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
         load(LoadFields {
             space: AddressSpace::Global,
             width: AccessWidth::W32,
@@ -234,22 +236,17 @@ fn unmapped_field_values_do_not_decode() -> TestResult {
 }
 
 #[test]
-fn a_word_without_the_fixed_bits_does_not_decode() -> TestResult {
-    let add = spec("add")?;
-    let addi = spec("addi")?;
-
+fn a_word_without_the_fixed_bits_does_not_decode() {
     assert_eq!(
-        Instruction::new(add, 0).err(),
+        Instruction::new(&ADD_RR, 0).err(),
         Some(Error::InvalidEncoding),
         "the word without an opcode decoded"
     );
     assert_eq!(
-        Instruction::new(add, addi.pattern()).err(),
+        Instruction::new(&ADD_RR, ADD_RI.pattern()).err(),
         Some(Error::InvalidEncoding),
-        "the opcode of addi decoded as add"
+        "the opcode of immediate add decoded as register add"
     );
-
-    Ok(())
 }
 
 #[test]
@@ -257,8 +254,8 @@ fn reserved_bits_carry_no_identity() -> TestResult {
     let samples = [
         add(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
         add(Type::F32, RoundingMode::Rne, true, 5, 6, 7)?,
-        addi(Type::S8, RoundingMode::None, false, 1, 2, 3)?,
-        addi(Type::U64, RoundingMode::Rtz, true, 5, 6, 0xdead_beef)?,
+        add_imm(Type::S8, RoundingMode::None, false, 1, 2, 3)?,
+        add_imm(Type::U64, RoundingMode::Rtz, true, 5, 6, 0xdead_beef)?,
         load(LoadFields {
             space: AddressSpace::Param,
             width: AccessWidth::W64,
@@ -314,34 +311,32 @@ fn reserved_bits_carry_no_identity() -> TestResult {
 
 #[test]
 fn the_builder_checks_the_fields_it_is_given() -> TestResult {
-    let add = spec("add")?;
-
     assert_eq!(
-        add.builder().set("imm", Value::Immediate(1)).err(),
+        ADD_RR.builder().set("imm", Value::Immediate(1)).err(),
         Some(Error::UnknownField("imm".to_owned()))
     );
     assert_eq!(
-        add.builder().set("opcode", Value::Immediate(1)).err(),
+        ADD_RR.builder().set("opcode", Value::Immediate(1)).err(),
         Some(Error::WrongKind("opcode".to_owned()))
     );
     assert_eq!(
-        add.builder().set("reserved1", Value::Immediate(1)).err(),
+        ADD_RR.builder().set("reserved1", Value::Immediate(1)).err(),
         Some(Error::WrongKind("reserved1".to_owned()))
     );
     assert_eq!(
-        add.builder().set("rd", Value::Flag(true)).err(),
+        ADD_RR.builder().set("rd", Value::Flag(true)).err(),
         Some(Error::WrongKind("rd".to_owned()))
     );
     // Index 64 is outside the file of 64 registers, in every register field.
     for name in ["rd", "rs1", "rs2"] {
         assert_eq!(
-            add.builder().set(name, Value::Gpr(GPR_COUNT)).err(),
+            ADD_RR.builder().set(name, Value::Gpr(GPR_COUNT)).err(),
             Some(Error::RegisterOutOfRange(name.to_owned())),
             "{name} = r{GPR_COUNT} was accepted"
         );
     }
 
-    let missing = add
+    let missing = ADD_RR
         .builder()
         .set("type", Value::Type(Type::U64))?
         .set("rounding", Value::Rounding(RoundingMode::None))?
@@ -361,13 +356,12 @@ fn the_builder_checks_the_fields_it_is_given() -> TestResult {
 
 #[test]
 fn the_builder_refuses_to_set_a_field_twice() -> TestResult {
-    let add = spec("add")?;
-
     // Orring a second value onto the first would corrupt both, so the builder
     // refuses it.
     for (first, second) in [(1, 2), (2, 1), (1, 1)] {
         assert_eq!(
-            add.builder()
+            ADD_RR
+                .builder()
                 .set("rd", Value::Gpr(first))?
                 .set("rd", Value::Gpr(second))
                 .err(),
@@ -377,7 +371,8 @@ fn the_builder_refuses_to_set_a_field_twice() -> TestResult {
     }
 
     assert_eq!(
-        add.builder()
+        ADD_RR
+            .builder()
             .set("type", Value::Type(Type::U64))?
             .set("type", Value::Type(Type::F32))
             .err(),

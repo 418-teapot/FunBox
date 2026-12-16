@@ -1,4 +1,4 @@
-//! Integer arithmetic of the `add` and `addi` instructions.
+//! Integer arithmetic of the `add` instruction.
 //!
 //! An operand is read as the instruction's own type: only its low bits take
 //! part, and the result is extended to 64 bits as the type requires.

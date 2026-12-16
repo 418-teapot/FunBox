@@ -1,8 +1,64 @@
 use crate::instruction::format::fits;
 use crate::test::{TestResult, spec};
-use crate::{FieldKind, FieldSpec, INSTRUCTIONS};
+use crate::{ElementKind, FieldKind, FieldSpec, INSTRUCTIONS, InstructionSpec};
 
 const GPR_WIDTH: u32 = 6;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SyntaxToken {
+    Literal(&'static str),
+    Blank,
+    Name,
+    Field(FieldKind),
+    Element(ElementKind),
+}
+
+fn assembly_signature(spec: &InstructionSpec) -> Vec<SyntaxToken> {
+    let mut tokens = Vec::new();
+    let mut rest = spec.format.assembly;
+
+    while let Some((before, after)) = rest.split_once('{') {
+        if !before.is_empty() {
+            if before.contains(char::is_whitespace) {
+                tokens.push(SyntaxToken::Blank);
+            } else {
+                tokens.push(SyntaxToken::Literal(before));
+            }
+        }
+
+        let Some((label, tail)) = after.split_once('}') else {
+            break;
+        };
+
+        if label == "name" {
+            tokens.push(SyntaxToken::Name);
+        } else if let Some(element) = spec
+            .format
+            .elements
+            .iter()
+            .find(|element| element.label == label)
+        {
+            tokens.push(SyntaxToken::Element(element.kind));
+        } else if let Some(field) = spec.field(label) {
+            tokens.push(SyntaxToken::Field(field.kind));
+        }
+
+        rest = tail;
+    }
+
+    if !rest.is_empty() {
+        tokens.push(SyntaxToken::Literal(rest));
+    }
+
+    // Start from `{name}` so an optional leading predicate cannot mask an
+    // ambiguity when the predicate prefix is omitted.
+    let name_pos = tokens
+        .iter()
+        .position(|token| *token == SyntaxToken::Name)
+        .unwrap_or(0);
+
+    tokens.split_off(name_pos)
+}
 
 /// The name, width and kind the ISA must state for one field.
 type Expected = (&'static str, u32, FieldKind);
@@ -51,11 +107,21 @@ fn every_instruction_binds_one_opcode_and_stands_alone() -> TestResult {
         );
     }
 
-    // Two instructions may perform the same operation; their names and the
-    // bits their words carry tell them apart.
+    // Two instructions may share a mnemonic and operation; their binary
+    // encodings must stay disjoint, and same-named instructions must differ in
+    // assembly signature (e.g. register vs immediate operand kind) so assembly
+    // remains unambiguous.
     for (index, spec) in INSTRUCTIONS.iter().copied().enumerate() {
         for other in INSTRUCTIONS[index + 1..].iter().copied() {
-            assert_ne!(spec.name, other.name, "duplicate instruction name");
+            if spec.name == other.name {
+                assert_ne!(
+                    assembly_signature(spec),
+                    assembly_signature(other),
+                    "instructions named {:?} share an ambiguous assembly \
+                     signature",
+                    spec.name
+                );
+            }
 
             // A word matches a spec when it agrees on every bit of the spec's
             // mask, so two specs share an encoding when they pin the same
@@ -75,14 +141,20 @@ fn every_instruction_binds_one_opcode_and_stands_alone() -> TestResult {
 
 #[test]
 fn the_instructions_match_the_documented_layout() -> TestResult {
-    let add = spec("add")?;
-    let addi = spec("addi")?;
+    let add_specs: Vec<_> = crate::find("add").collect();
+    let [register_add, immediate_add] = add_specs.as_slice() else {
+        return Err(format!(
+            "expected 2 specs for \"add\", found {}",
+            add_specs.len()
+        )
+        .into());
+    };
     let load = spec("load")?;
     let store = spec("store")?;
 
     assert_layout(
-        add.name,
-        add.format.fields,
+        "add (rr)",
+        register_add.format.fields,
         &[
             ("opcode", 9, FieldKind::Opcode),
             ("type", 5, FieldKind::Type),
@@ -96,8 +168,8 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
         ],
     );
     assert_layout(
-        addi.name,
-        addi.format.fields,
+        "add (ri)",
+        immediate_add.format.fields,
         &[
             ("opcode", 9, FieldKind::Opcode),
             ("type", 5, FieldKind::Type),
@@ -143,11 +215,11 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
     );
 
     assert_eq!(
-        (add.mask(), add.pattern()),
+        (register_add.mask(), register_add.pattern()),
         (0xff80_0000_0000_0000, 0x0080_0000_0000_0000)
     );
     assert_eq!(
-        (addi.mask(), addi.pattern()),
+        (immediate_add.mask(), immediate_add.pattern()),
         (0xff80_0000_0000_0000, 0x0100_0000_0000_0000)
     );
     assert_eq!(
@@ -168,7 +240,7 @@ fn the_isa_holds_the_documented_instructions() {
 
     assert_eq!(
         names,
-        ["add", "addi", "load", "store"],
+        ["add", "add", "load", "store"],
         "the instructions of the ISA"
     );
 }

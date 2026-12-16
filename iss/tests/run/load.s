@@ -1,7 +1,7 @@
 # RUN: printf '\200\177\000\200' > %t.global_a.bin
 # RUN: printf '\377\377\377\200' > %t.global_b.bin
 # RUN: printf '\021\042\063\104\125\146\167\210' > %t.shared=file:1.bin
-# RUN: printf 'addi.gpr.u64 r1, r0, 0x00001000\n' > %t.load.asm
+# RUN: printf 'add.gpr.u64 r1, r0, 0x00001000\n' > %t.load.asm
 # RUN: printf '@p0 load.gpr.global.u32 r2, [r1+1]\n' >> %t.load.asm
 # RUN: printf 'load.gpr.global.s8.cg r2, [r1]\n' >> %t.load.asm
 # RUN: printf 'load.gpr.global.u16.cs r3, [r1+2]\n' >> %t.load.asm
@@ -14,7 +14,7 @@
 # RUN: %not test -s %t.stdout
 
 # CHECK-NOT: {{.}}
-# CHECK: {{^}}{"kind":"step","step":0,"offset":0,"pc":"0000000000000000",{{.*}}"asm":"addi.gpr.u64 r1, r0, 0x00001000","writes":{"r1":"0000000000001000"},"memory":[]}{{$}}
+# CHECK: {{^}}{"kind":"step","step":0,"offset":0,"pc":"0000000000000000",{{.*}}"asm":"add.gpr.u64 r1, r0, 0x00001000","writes":{"r1":"0000000000001000"},"memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":1,"offset":8,"pc":"0000000000000008",{{.*}}"asm":"@p0 load.gpr.global.u32 r2, [r1+1]","writes":{},"memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":2,"offset":16,"pc":"0000000000000010",{{.*}}"asm":"load.gpr.global.s8.cg r2, [r1]","writes":{"r2":"ffffffffffffff80"},"memory":[{"op":"read","space":"global","address":"0000000000001000","width":1,"value":"80","cache":"cg"}]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":3,"offset":24,"pc":"0000000000000018",{{.*}}"asm":"load.gpr.global.u16.cs r3, [r1+2]","writes":{"r3":"0000000000008000"},"memory":[{"op":"read","space":"global","address":"0000000000001002","width":2,"value":"8000","cache":"cs"}]}{{$}}

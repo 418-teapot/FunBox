@@ -3,8 +3,8 @@
 # RUN: printf '\252\252\252\252\252\252\252\252\252' > %t.shared_init.bin
 # RUN: printf '\170\377\170\126\170\126\064\022' > %t.expected_global.bin
 # RUN: printf '\170\126\064\022\000\000\000\000\000' > %t.expected_shared.bin
-# RUN: printf 'addi.gpr.u64 r1, r0, 0x00001000\n' > %t.store.asm
-# RUN: printf 'addi.gpr.u64 r2, r0, 0x12345678\n' >> %t.store.asm
+# RUN: printf 'add.gpr.u64 r1, r0, 0x00001000\n' > %t.store.asm
+# RUN: printf 'add.gpr.u64 r2, r0, 0x12345678\n' >> %t.store.asm
 # RUN: printf '@p0 store.gpr.global.u32 [r1+1], r2\n' >> %t.store.asm
 # RUN: printf 'store.gpr.global.u8.cg [r1], r2\n' >> %t.store.asm
 # RUN: printf 'store.gpr.global.u16.cs [r1+2], r2\n' >> %t.store.asm
@@ -22,8 +22,8 @@
 # RUN: %not test -s %t.stdout
 
 # CHECK-NOT: {{.}}
-# CHECK: {{^}}{"kind":"step","step":0,"offset":0,"pc":"0000000000000000",{{.*}}"asm":"addi.gpr.u64 r1, r0, 0x00001000","writes":{"r1":"0000000000001000"},"memory":[]}{{$}}
-# CHECK-NEXT: {{^}}{"kind":"step","step":1,"offset":8,"pc":"0000000000000008",{{.*}}"asm":"addi.gpr.u64 r2, r0, 0x12345678","writes":{"r2":"0000000012345678"},"memory":[]}{{$}}
+# CHECK: {{^}}{"kind":"step","step":0,"offset":0,"pc":"0000000000000000",{{.*}}"asm":"add.gpr.u64 r1, r0, 0x00001000","writes":{"r1":"0000000000001000"},"memory":[]}{{$}}
+# CHECK-NEXT: {{^}}{"kind":"step","step":1,"offset":8,"pc":"0000000000000008",{{.*}}"asm":"add.gpr.u64 r2, r0, 0x12345678","writes":{"r2":"0000000012345678"},"memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":2,"offset":16,"pc":"0000000000000010",{{.*}}"asm":"@p0 store.gpr.global.u32 [r1+1], r2","writes":{},"memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":3,"offset":24,"pc":"0000000000000018",{{.*}}"asm":"store.gpr.global.u8.cg [r1], r2","writes":{},"memory":[{"op":"write","space":"global","address":"0000000000001000","width":1,"value":"78","cache":"cg"}]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":4,"offset":32,"pc":"0000000000000020",{{.*}}"asm":"store.gpr.global.u16.cs [r1+2], r2","writes":{},"memory":[{"op":"write","space":"global","address":"0000000000001002","width":2,"value":"5678","cache":"cs"}]}{{$}}

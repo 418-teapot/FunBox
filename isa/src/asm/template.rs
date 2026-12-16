@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use crate::registers::{is_reserved_gpr_name, is_reserved_predicate_name};
 use crate::value::offset_bounds;
 use crate::{
     AccessWidth, AddressSpace, CachePolicy, ElementKind, ElementSpec,
@@ -721,30 +722,22 @@ fn read_gpr_in(
 ) -> Result<usize, Mismatch> {
     let start = cursor.pos();
     let token = cursor.take_while(accept);
-    let digits = token.strip_prefix('r');
 
-    let index = digits
-        .filter(|digits| {
-            !digits.is_empty()
-                && digits.bytes().all(|byte| byte.is_ascii_digit())
-        })
-        .and_then(|digits| digits.parse::<usize>().ok());
-
-    let Some(index) = index else {
+    if !is_reserved_gpr_name(token) {
         return Err((
             start,
             SourceErrorKind::InvalidRegister(token.to_owned()),
         ));
-    };
-
-    if index >= GPR_COUNT {
-        return Err((
-            start,
-            SourceErrorKind::RegisterOutOfRange(token.to_owned()),
-        ));
     }
 
-    Ok(index)
+    let index = token
+        .strip_prefix('r')
+        .and_then(|digits| digits.parse::<usize>().ok())
+        .filter(|index| *index < GPR_COUNT);
+
+    index.ok_or_else(|| {
+        (start, SourceErrorKind::RegisterOutOfRange(token.to_owned()))
+    })
 }
 
 /// Reads a predicate operand: p0 to p6, or pt.
@@ -759,34 +752,26 @@ fn read_predicate_in(
     let start = cursor.pos();
     let token = cursor.take_while(accept);
 
-    if token == "pt" {
-        return Ok(Value::Predicate(PREDICATE_TRUE));
-    }
-
-    let index = token
-        .strip_prefix('p')
-        .filter(|digits| {
-            !digits.is_empty()
-                && digits.bytes().all(|byte| byte.is_ascii_digit())
-        })
-        .and_then(|digits| digits.parse::<usize>().ok());
-
-    let Some(index) = index else {
+    if !is_reserved_predicate_name(token) {
         return Err((
             start,
             SourceErrorKind::InvalidRegister(token.to_owned()),
         ));
-    };
-
-    // The numeric names end before `pt`, which carries the last code.
-    if index >= PREDICATE_TRUE {
-        return Err((
-            start,
-            SourceErrorKind::RegisterOutOfRange(token.to_owned()),
-        ));
     }
 
-    Ok(Value::Predicate(index))
+    if token == "pt" {
+        return Ok(Value::Predicate(PREDICATE_TRUE));
+    }
+
+    // The numeric names end before `pt`, which carries the last code.
+    let index = token
+        .strip_prefix('p')
+        .and_then(|digits| digits.parse::<usize>().ok())
+        .filter(|index| *index < PREDICATE_TRUE);
+
+    index.map(Value::Predicate).ok_or_else(|| {
+        (start, SourceErrorKind::RegisterOutOfRange(token.to_owned()))
+    })
 }
 
 fn read_immediate(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {

@@ -59,10 +59,20 @@ pub fn build(
     name: &str,
     fields: &[(&str, Value)],
 ) -> Result<Instruction, Box<dyn std::error::Error>> {
-    let spec =
-        crate::find(name).ok_or_else(|| -> Box<dyn std::error::Error> {
-            format!("the ISA lacks {name}").into()
-        })?;
+    let specs: Vec<&'static crate::InstructionSpec> =
+        crate::find(name).collect();
+
+    if specs.is_empty() {
+        return Err(format!("the ISA lacks {name}").into());
+    }
+
+    let spec = specs
+        .iter()
+        .copied()
+        .find(|spec| {
+            fields.iter().all(|(field, _)| spec.field(field).is_some())
+        })
+        .unwrap_or(specs[0]);
     let mut builder = spec.builder();
 
     for (field, value) in fields {
@@ -98,12 +108,12 @@ pub fn add(
     )
 }
 
-/// Builds the immediate form of `addi`, which reads `rs1` and `imm`.
+/// Builds the immediate form of `add`, which reads `rs1` and `imm`.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`build`].
-pub fn addi(
+pub fn add_imm(
     kind: Type,
     rounding: RoundingMode,
     sat: bool,
@@ -112,7 +122,7 @@ pub fn addi(
     imm: u32,
 ) -> Result<Instruction, Box<dyn std::error::Error>> {
     build(
-        "addi",
+        "add",
         &[
             ("type", Value::Type(kind)),
             ("rounding", Value::Rounding(rounding)),

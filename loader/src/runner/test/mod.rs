@@ -276,7 +276,7 @@ fn run_program_handles_empty_program_and_multi_space_program() {
     assert!(mem.load(AddressSpace::Shared, 0x200, &[0; 8]).is_ok());
     let src = "\
         @pt load.gpr.global.u32.ca r1, [r0+0x100]\n\
-        addi.gpr.u64 r2, r1, 0x10\n\
+        add.gpr.u64 r2, r1, 0x10\n\
         @pt store.gpr.shared.u32.wb [r0+0x200], r2\n";
     let (insts, polls) = build_iss_script(src, &mem);
     let mut client = Client::new(ScriptedTransport::new(polls));

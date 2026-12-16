@@ -52,25 +52,58 @@ pub fn assemble(source: &str) -> Result<Vec<Instruction>, SourceError> {
             None
         };
 
-        let template = find_template(&templates, &cursor)
+        let (name, candidates) = find_templates(&templates, &cursor)
             .map_err(|(pos, kind)| SourceError::new(number, text, pos, kind))?;
 
-        if let Some((at, _)) = lead
-            && !template.has_lead()
-        {
-            return Err(SourceError::new(
-                number,
-                text,
-                at,
-                SourceErrorKind::UnexpectedPredicate(
-                    template.spec().name.to_owned(),
-                ),
-            ));
+        let candidates: Vec<&Template> = if let Some((at, _)) = lead {
+            let predicated: Vec<&Template> = candidates
+                .into_iter()
+                .filter(|template| template.has_lead())
+                .collect();
+
+            if predicated.is_empty() {
+                return Err(SourceError::new(
+                    number,
+                    text,
+                    at,
+                    SourceErrorKind::UnexpectedPredicate(name.to_owned()),
+                ));
+            }
+
+            predicated
+        } else {
+            candidates
+        };
+
+        let mut best_error: Option<(usize, SourceErrorKind)> = None;
+        let mut assembled = None;
+
+        for template in candidates {
+            let mut attempt = cursor.clone();
+
+            match template
+                .read_after_lead(&mut attempt, lead.map(|(_, value)| value))
+            {
+                Ok(instruction) => {
+                    assembled = Some(instruction);
+                    break;
+                }
+                Err(error) => {
+                    best_error = Some(match best_error {
+                        None => error,
+                        Some(current) => pick_better_error(current, error),
+                    });
+                }
+            }
         }
 
-        let instruction = template
-            .read_after_lead(&mut cursor, lead.map(|(_, value)| value))
-            .map_err(|(pos, kind)| SourceError::new(number, text, pos, kind))?;
+        let Some(instruction) = assembled else {
+            let (pos, kind) = best_error.unwrap_or_else(|| {
+                (0, SourceErrorKind::UnknownInstruction(name.to_owned()))
+            });
+
+            return Err(SourceError::new(number, text, pos, kind));
+        };
 
         instructions.push(instruction);
     }
@@ -78,10 +111,10 @@ pub fn assemble(source: &str) -> Result<Vec<Instruction>, SourceError> {
     Ok(instructions)
 }
 
-fn find_template<'a>(
+fn find_templates<'a>(
     templates: &'a [Template],
     cursor: &Cursor<'_>,
-) -> Result<&'a Template, (usize, SourceErrorKind)> {
+) -> Result<(&'static str, Vec<&'a Template>), (usize, SourceErrorKind)> {
     let start = cursor.pos();
     let mut probe = cursor.clone();
     let name = probe.take_while(is_name_char);
@@ -93,12 +126,76 @@ fn find_template<'a>(
         ));
     }
 
-    templates
+    let candidates: Vec<&'a Template> = templates
         .iter()
-        .find(|template| template.spec().name == name)
-        .ok_or_else(|| {
-            (start, SourceErrorKind::UnknownInstruction(name.to_owned()))
-        })
+        .filter(|template| template.spec().name == name)
+        .collect();
+
+    if candidates.is_empty() {
+        return Err((
+            start,
+            SourceErrorKind::UnknownInstruction(name.to_owned()),
+        ));
+    }
+
+    Ok((candidates[0].spec().name, candidates))
+}
+
+fn pick_better_error(
+    current: (usize, SourceErrorKind),
+    candidate: (usize, SourceErrorKind),
+) -> (usize, SourceErrorKind) {
+    use std::cmp::Ordering;
+
+    match candidate.0.cmp(&current.0) {
+        Ordering::Greater => candidate,
+        Ordering::Less => current,
+        Ordering::Equal => {
+            if prefers_candidate(&current.1, &candidate.1) {
+                candidate
+            } else {
+                current
+            }
+        }
+    }
+}
+
+fn prefers_candidate(
+    current: &SourceErrorKind,
+    candidate: &SourceErrorKind,
+) -> bool {
+    let current_rank = error_rank(current);
+    let candidate_rank = error_rank(candidate);
+
+    if candidate_rank != current_rank {
+        return candidate_rank > current_rank;
+    }
+
+    match (current, candidate) {
+        (
+            SourceErrorKind::InvalidRegister(token),
+            SourceErrorKind::InvalidImmediate(_)
+            | SourceErrorKind::InvalidOffset(_),
+        ) => !crate::is_reserved_register_name(token),
+        (
+            SourceErrorKind::InvalidImmediate(_)
+            | SourceErrorKind::InvalidOffset(_),
+            SourceErrorKind::InvalidRegister(token),
+        ) => crate::is_reserved_register_name(token),
+        _ => false,
+    }
+}
+
+const fn error_rank(kind: &SourceErrorKind) -> u8 {
+    match kind {
+        SourceErrorKind::RegisterOutOfRange(_)
+        | SourceErrorKind::ImmediateOutOfRange(_)
+        | SourceErrorKind::OffsetOutOfRange { .. } => 2,
+        SourceErrorKind::InvalidRegister(_)
+        | SourceErrorKind::InvalidImmediate(_)
+        | SourceErrorKind::InvalidOffset(_) => 1,
+        _ => 0,
+    }
 }
 
 /// The canonical text of `instruction`, which [`assemble`] reads back. An

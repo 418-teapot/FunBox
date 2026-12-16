@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use isa::test_utils::{add, addi};
+use isa::test_utils::{add, add_imm};
 use isa::{Instruction, RoundingMode, Type};
 
 use super::TestResult;
@@ -36,17 +36,17 @@ fn rejected_register_add(kind: Type, rounding: RoundingMode) -> Built {
     add(kind, rounding, false, 3, 1, 2)
 }
 
-/// Rejected `addi` with `rd == rs1`, so a premature write would show.
+/// Rejected immediate `add` with `rd == rs1`, so a premature write would show.
 fn rejected_immediate_add(kind: Type, rounding: RoundingMode) -> Built {
-    addi(kind, rounding, false, 1, 1, 1)
+    add_imm(kind, rounding, false, 1, 1, 1)
 }
 
 #[test]
 fn a_float_without_a_rounding_mode_leaves_the_registers_unchanged() -> TestResult
 {
     let forms: [(&str, Form); 2] = [
-        ("add", rejected_register_add),
-        ("addi", rejected_immediate_add),
+        ("add (rr)", rejected_register_add),
+        ("add (ri)", rejected_immediate_add),
     ];
 
     for (form, build) in forms {
@@ -100,7 +100,7 @@ fn rounded_add(
     Ok(regs.read_gpr(3))
 }
 
-fn rounded_addi(
+fn rounded_add_imm(
     kind: Type,
     rounding: RoundingMode,
     sat: bool,
@@ -111,7 +111,7 @@ fn rounded_addi(
 
     regs.write_gpr(1, lhs);
 
-    let instruction = addi(kind, rounding, sat, 3, 1, imm)?;
+    let instruction = add_imm(kind, rounding, sat, 3, 1, imm)?;
     let result = execute(&instruction, &mut regs, &mut Memory::new());
 
     assert!(
@@ -124,7 +124,7 @@ fn rounded_addi(
 
 #[test]
 fn every_float_adds_one_and_one_to_two_through_execute() -> TestResult {
-    // The `addi` immediate carries junk above the format width.
+    // The immediate form of `add` carries junk above the format width.
     let cases = [
         (Type::F32, 0x3f80_0000_u64, 0x4000_0000_u64, 0x3f80_0000_u32),
         (Type::Tf32, 0x3f80_0000, 0x4000_0000, 0x3f80_0000),
@@ -147,9 +147,9 @@ fn every_float_adds_one_and_one_to_two_through_execute() -> TestResult {
             "{kind:?} add 1.0 + 1.0 gave the wrong result"
         );
         assert_eq!(
-            rounded_addi(kind, RoundingMode::Rne, false, one, imm)?,
+            rounded_add_imm(kind, RoundingMode::Rne, false, one, imm)?,
             two,
-            "{kind:?} addi 1.0 + 1.0 gave the wrong result"
+            "{kind:?} add (ri) 1.0 + 1.0 gave the wrong result"
         );
     }
 
@@ -647,7 +647,8 @@ fn every_sum_of_the_narrow_formats_matches_an_exact_reference() {
 }
 
 #[test]
-fn addi_of_the_narrow_formats_matches_the_exact_reference() -> TestResult {
+fn immediate_add_of_the_narrow_formats_matches_the_exact_reference()
+-> TestResult {
     for format in FINITE_ONLY {
         let junk = 0xdead_be00_u32;
 
@@ -660,7 +661,7 @@ fn addi_of_the_narrow_formats_matches_the_exact_reference() -> TestResult {
                 );
 
                 assert_eq!(
-                    rounded_addi(
+                    rounded_add_imm(
                         format.kind,
                         RoundingMode::Rne,
                         false,
@@ -668,7 +669,7 @@ fn addi_of_the_narrow_formats_matches_the_exact_reference() -> TestResult {
                         junk | rhs
                     )?,
                     expected,
-                    "{:?} {lhs:#x} + {rhs:#x} through addi",
+                    "{:?} {lhs:#x} + {rhs:#x} through immediate add",
                     format.kind,
                 );
             }
@@ -853,7 +854,8 @@ fn every_sum_of_the_fnuz_formats_matches_an_exact_reference() {
 }
 
 #[test]
-fn addi_of_the_fnuz_formats_matches_the_exact_reference() -> TestResult {
+fn immediate_add_of_the_fnuz_formats_matches_the_exact_reference() -> TestResult
+{
     for format in FNUZ {
         let junk = 0xdead_be00_u32;
 
@@ -862,7 +864,7 @@ fn addi_of_the_fnuz_formats_matches_the_exact_reference() -> TestResult {
                 let (lhs, rhs) = (u64::from(lhs), u64::from(rhs));
 
                 assert_eq!(
-                    rounded_addi(
+                    rounded_add_imm(
                         format.kind,
                         RoundingMode::Rne,
                         false,
@@ -870,7 +872,7 @@ fn addi_of_the_fnuz_formats_matches_the_exact_reference() -> TestResult {
                         junk | u32::try_from(rhs).unwrap_or(0)
                     )?,
                     format.add(RoundingMode::Rne, lhs, rhs, false),
-                    "{:?} {lhs:#x} + {rhs:#x} through addi",
+                    "{:?} {lhs:#x} + {rhs:#x} through immediate add",
                     format.kind,
                 );
             }
@@ -947,7 +949,7 @@ fn every_sum_of_e8m0_matches_an_exact_reference() {
 }
 
 #[test]
-fn addi_of_e8m0_matches_the_exact_reference() -> TestResult {
+fn immediate_add_of_e8m0_matches_the_exact_reference() -> TestResult {
     let junk = 0xdead_be00_u32;
 
     for lhs in 0..(1_u32 << 8) {
@@ -955,7 +957,7 @@ fn addi_of_e8m0_matches_the_exact_reference() -> TestResult {
             let (lhs, rhs) = (u64::from(lhs), u64::from(rhs));
 
             assert_eq!(
-                rounded_addi(
+                rounded_add_imm(
                     Type::F8e8m0fnu,
                     RoundingMode::Rne,
                     false,
@@ -963,7 +965,7 @@ fn addi_of_e8m0_matches_the_exact_reference() -> TestResult {
                     junk | u32::try_from(rhs).unwrap_or(0)
                 )?,
                 E8m0::add(RoundingMode::Rne, lhs, rhs, false),
-                "f8e8m0fnu {lhs:#x} + {rhs:#x} through addi",
+                "f8e8m0fnu {lhs:#x} + {rhs:#x} through immediate add",
             );
         }
     }

@@ -8,10 +8,8 @@ use super::format::{
 /// The operation an instruction performs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
-    /// Add two typed register operands.
+    /// Add two typed operands.
     Add,
-    /// Add a typed register operand and an immediate.
-    Addi,
     /// Load from memory.
     Load,
     /// Store to memory.
@@ -196,17 +194,17 @@ static FORMAT_STORE: FormatSpec = FormatSpec {
 };
 
 /// The `add` instruction, in the two-register format.
-pub static ADD: InstructionSpec = InstructionSpec {
+pub static ADD_RR: InstructionSpec = InstructionSpec {
     name: "add",
     operation: Operation::Add,
     format: &FORMAT_RR,
     opcode: 0x01,
 };
 
-/// The `addi` instruction, in the register-immediate format.
-pub static ADDI: InstructionSpec = InstructionSpec {
-    name: "addi",
-    operation: Operation::Addi,
+/// The `add` instruction, in the register-immediate format.
+pub static ADD_RI: InstructionSpec = InstructionSpec {
+    name: "add",
+    operation: Operation::Add,
     format: &FORMAT_RI,
     opcode: 0x02,
 };
@@ -228,10 +226,13 @@ pub static STORE: InstructionSpec = InstructionSpec {
 };
 
 /// Every instruction the core implements.
-pub static INSTRUCTIONS: &[&InstructionSpec] = &[&ADD, &ADDI, &LOAD, &STORE];
+pub static INSTRUCTIONS: &[&InstructionSpec] =
+    &[&ADD_RR, &ADD_RI, &LOAD, &STORE];
 
-/// The instruction the ISA calls `name`, if it has one.
-#[must_use]
-pub fn find(name: &str) -> Option<&'static InstructionSpec> {
-    INSTRUCTIONS.iter().copied().find(|spec| spec.name == name)
+/// The instructions the ISA calls `name`.
+pub fn find(name: &str) -> impl Iterator<Item = &'static InstructionSpec> {
+    INSTRUCTIONS
+        .iter()
+        .copied()
+        .filter(move |spec| spec.name == name)
 }

@@ -41,8 +41,8 @@
 # RUN: cmp %t.iss.min_off.bin %t.emu.min_off.bin
 # RUN: cmp %t.iss.max_off.bin %t.emu.max_off.bin
 
-addi.gpr.u64     r1, r0, 0x1000
-addi.gpr.u64     r5, r0, 0x80000000
+add.gpr.u64      r1, r0, 0x1000
+add.gpr.u64      r5, r0, 0x80000000
 add.gpr.u64      r6, r5, r5
 @pt load.gpr.const.u8.ca     r10, [r1]
 @pt load.gpr.const.s8.cg     r11, [r1]

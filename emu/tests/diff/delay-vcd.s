@@ -11,8 +11,8 @@
 # CHECK: #0
 # CHECK: #1
 
-addi.gpr.u64     r1, r0, 0x400
-addi.gpr.u64     r2, r0, 0x80ff00aa
+add.gpr.u64      r1, r0, 0x400
+add.gpr.u64      r2, r0, 0x80ff00aa
 @pt store.gpr.global.u32.wt [r1], r2
 @pt store.gpr.global.u8.wb  [r1+4], r2
 @p0 store.gpr.global.u32.wb [r1], r0

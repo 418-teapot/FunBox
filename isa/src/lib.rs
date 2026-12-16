@@ -32,6 +32,7 @@ pub use self::instruction::spec::{
 pub use self::instruction::{Instruction, WordBuilder, decode};
 pub use self::registers::{
     GPR_COUNT, GPR_ZERO, PC_BITS, PC_RESET, PREDICATE_COUNT, PREDICATE_TRUE,
+    is_reserved_register_name,
 };
 pub use self::value::{
     AccessWidth, AddressSpace, CachePolicy, Extension, RoundingMode, Type,

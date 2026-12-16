@@ -5,6 +5,6 @@
 # RUN: test ! -e %t.emu.jsonl
 # RUN: test ! -e %t.dump.bin
 
-addi.gpr.u64     r1, r0, 0x400
-addi.gpr.u64     r2, r0, 0x80ff00aa
+add.gpr.u64      r1, r0, 0x400
+add.gpr.u64      r2, r0, 0x80ff00aa
 @pt store.gpr.global.u32.wt [r1], r2

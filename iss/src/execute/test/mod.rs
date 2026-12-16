@@ -3,7 +3,7 @@ mod integer;
 mod load;
 mod store;
 
-use isa::test_utils::{add, addi};
+use isa::test_utils::{add, add_imm};
 use isa::{RoundingMode, Type};
 
 use crate::execute::{ExecuteError, execute};
@@ -36,10 +36,10 @@ fn bool_never_adds() -> TestResult {
 
         let register_form = add(Type::Bool, rounding, false, 3, 1, 2)?;
         let immediate_form =
-            addi(Type::Bool, rounding, true, 3, 1, 0xffff_ffff)?;
+            add_imm(Type::Bool, rounding, true, 3, 1, 0xffff_ffff)?;
 
         for (form, instruction) in
-            [("add", register_form), ("addi", immediate_form)]
+            [("add (rr)", register_form), ("add (ri)", immediate_form)]
         {
             assert_eq!(
                 execute(&instruction, &mut regs, &mut Memory::new()),
