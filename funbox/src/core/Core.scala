@@ -11,14 +11,15 @@ class CoreIO extends Bundle {
   val retire = Output(new RetireTrace)
 }
 
-/** Non-pipelined 6-state FSM (`sFetch -> sDecodeRead -> sExecute -> [sMemReq ->
-  * sMemWait] -> sRetire`).
+/** Non-pipelined 7-state FSM (`sFetch -> sDecodeRead -> sRegRead -> sExecute ->
+  * [sMemReq -> sMemWait] -> sRetire`).
   */
 class Core extends Module {
   val io = IO(new CoreIO)
 
   private object State extends ChiselEnum {
-    val sFetch, sDecodeRead, sExecute, sMemReq, sMemWait, sRetire = Value
+    val sFetch, sDecodeRead, sRegRead, sExecute, sMemReq, sMemWait, sRetire =
+      Value
   }
 
   private val state = RegInit(State.sFetch)
@@ -26,6 +27,8 @@ class Core extends Module {
 
   private val wordReg = RegInit(0.U(IsaConstants.InstrWidth.W))
   private val decReg = RegInit(0.U.asTypeOf(new DecodedInst))
+  private val rs1DataReg = RegInit(0.U(IsaConstants.Xlen.W))
+  private val rs2DataReg = RegInit(0.U(IsaConstants.Xlen.W))
   private val wbValidReg = RegInit(false.B)
   private val wbDataReg = RegInit(0.U(IsaConstants.Xlen.W))
   private val memValidReg = RegInit(false.B)
@@ -54,12 +57,12 @@ class Core extends Module {
   intAlu.io.opType := decReg.opType
   intAlu.io.sat := decReg.sat
   intAlu.io.isAddi := decReg.useImm
-  intAlu.io.rs1Data := regFile.io.rdata1
-  intAlu.io.rs2Data := regFile.io.rdata2
+  intAlu.io.rs1Data := rs1DataReg
+  intAlu.io.rs2Data := rs2DataReg
   intAlu.io.imm := decReg.imm
 
-  lsu.io.baseData := regFile.io.rdata1
-  lsu.io.rs2Data := regFile.io.rdata2
+  lsu.io.baseData := rs1DataReg
+  lsu.io.rs2Data := rs2DataReg
   lsu.io.offset := decReg.mem.offset
   lsu.io.accessWidth := decReg.mem.accessWidth
   lsu.io.ext := decReg.mem.ext
@@ -67,7 +70,7 @@ class Core extends Module {
 
   private val doLsu = (decReg.func === FuncType.Lsu) && regFile.io.predRdata
 
-  io.imem.req.valid := state === State.sFetch
+  io.imem.req.valid := (state === State.sFetch) && regFile.io.ready
   io.imem.req.bits.addr := pc
 
   io.dmem.req.valid := state === State.sMemReq
@@ -102,8 +105,13 @@ class Core extends Module {
       when(io.imem.resp.valid) {
         wordReg := io.imem.resp.bits
         decReg := decoder.io.out
-        state := State.sExecute
+        state := State.sRegRead
       }
+    }
+    is(State.sRegRead) {
+      rs1DataReg := regFile.io.rdata1
+      rs2DataReg := regFile.io.rdata2
+      state := State.sExecute
     }
     is(State.sExecute) {
       when(doLsu) {

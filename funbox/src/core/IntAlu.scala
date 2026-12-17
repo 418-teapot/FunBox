@@ -23,6 +23,14 @@ class IntAluIO extends Bundle {
 class IntAlu extends Module {
   val io = IO(new IntAluIO)
 
+  private val laneWidths = Seq(64, 32, 16, 8)
+  require(
+    laneWidths.zip(laneWidths.tail).forall { case (hi, lo) => hi > lo },
+    "laneWidths must be strictly descending to match widthSel encoding"
+  )
+  private val indexedWidths = laneWidths.zipWithIndex
+  private val ascWidths = indexedWidths.reverse
+
   private val signed = io.opType(0)
   private val widthSel = io.opType(2, 1)
 
@@ -33,43 +41,52 @@ class IntAlu extends Module {
   )
   private val rhsWord = Mux(io.isAddi, immExt, io.rs2Data)
 
-  private def computeWidth(w: Int): UInt = {
-    val lhs = io.rs1Data(w - 1, 0)
-    val rhs = rhsWord(w - 1, 0)
-    val sumExt = lhs +& rhs
-    val wrap = sumExt(w - 1, 0)
+  // Single 64-bit adder: lower `w` bits of `rs1 + rhs` are independent of bits >= w.
+  private val sum = io.rs1Data + rhsWord
 
-    val uSat = ((BigInt(1) << w) - 1).U(w.W)
-    val uRes = Mux(io.sat && sumExt(w), uSat, wrap)
-
-    val lhsSign = lhs(w - 1)
-    val rhsSign = rhs(w - 1)
-    val sumSign = wrap(w - 1)
-    val sOverflow = (lhsSign === rhsSign) && (sumSign =/= lhsSign)
-    val sMax = ((BigInt(1) << (w - 1)) - 1).U(w.W)
-    val sMin = (BigInt(1) << (w - 1)).U(w.W)
-    val sClamp = Mux(lhsSign, sMin, sMax)
-    val sRes = Mux(io.sat && sOverflow, sClamp, wrap)
-
-    val laneRes = Mux(signed, sRes, uRes)
-    if (w == IsaConstants.Xlen) {
-      laneRes
-    } else {
-      val padBits = IsaConstants.Xlen - w
-      Mux(
-        signed,
-        Cat(Fill(padBits, laneRes(w - 1)), laneRes),
-        Cat(0.U(padBits.W), laneRes)
-      )
-    }
+  private def selectLaneSign(word: UInt): Bool = {
+    MuxLookup(widthSel, word(laneWidths.head - 1))(
+      indexedWidths.map { case (w, sel) => sel.U -> word(w - 1) }
+    )
   }
 
-  io.result := MuxLookup(widthSel, 0.U(IsaConstants.Xlen.W))(
-    Seq(
-      0.U -> computeWidth(64),
-      1.U -> computeWidth(32),
-      2.U -> computeWidth(16),
-      3.U -> computeWidth(8)
-    )
-  )
+  private val lhsSign = selectLaneSign(io.rs1Data)
+  private val rhsSign = selectLaneSign(rhsWord)
+  private val sumSign = selectLaneSign(sum)
+
+  // Carry out of bit `w - 1` reconstructed from `(a, b, s)` at that bit position.
+  private val uCarry =
+    (lhsSign && rhsSign) || ((lhsSign || rhsSign) && !sumSign)
+  private val sOverflow = (lhsSign === rhsSign) && (sumSign =/= lhsSign)
+
+  private val clampEn = io.sat && Mux(signed, sOverflow, uCarry)
+  private val bodyClampVal = !signed || !lhsSign
+  private val msbClampVal = !signed || lhsSign
+  private val extBit = signed && Mux(clampEn, lhsSign, sumSign)
+
+  private val maxWidth = laneWidths.head
+  private val minSel = laneWidths.length - 1
+  private val prevWidths = 0 +: ascWidths.init.map(_._1)
+  private val segments =
+    prevWidths.zip(ascWidths).map { case (prev, (w, sel)) =>
+      val outside = if (sel == minSel) false.B else widthSel > sel.U
+      val overrideEn = outside || clampEn
+
+      val msbClamp =
+        if (w == maxWidth) msbClampVal
+        else Mux(widthSel === sel.U, msbClampVal, bodyClampVal)
+      val msbBit = Mux(overrideEn, Mux(outside, extBit, msbClamp), sum(w - 1))
+
+      val bodyWidth = w - 1 - prev
+      if (bodyWidth > 0) {
+        val bodyVal = Mux(outside, extBit, bodyClampVal)
+        val bodyBits =
+          Mux(overrideEn, Fill(bodyWidth, bodyVal), sum(w - 2, prev))
+        Cat(msbBit, bodyBits)
+      } else {
+        msbBit
+      }
+    }
+
+  io.result := Cat(segments.reverse)
 }

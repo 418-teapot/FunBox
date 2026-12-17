@@ -46,7 +46,7 @@ class CoreSpec extends AnyFlatSpec {
     val retired = scala.collection.mutable.ArrayBuffer.empty[ExpectedRetire]
     var cycles = 0
     val maxCycles =
-      program.length * (6 + reqReadyDelay + respDelay + dmemReadyDelay + dmemRespDelay) + 20
+      program.length * (7 + reqReadyDelay + respDelay + dmemReadyDelay + dmemRespDelay) + 90
 
     while (retired.length < program.length && cycles < maxCycles) {
       val reqValid = dut.io.imem.req.valid.peek().litToBoolean
@@ -75,7 +75,7 @@ class CoreSpec extends AnyFlatSpec {
         cycles += 1
         dut.io.imem.resp.valid.poke(false.B)
 
-        // Wait through sExecute, optional sMemWait, and sRetire
+        // Wait through sRegRead, sExecute, optional sMemReq/sMemWait, and sRetire
         var retiredThisInst = false
         var waitSteps = 0
         val maxWaitSteps = 10 + dmemReadyDelay + dmemRespDelay
@@ -155,7 +155,7 @@ class CoreSpec extends AnyFlatSpec {
     (retired.toSeq, mem)
   }
 
-  "Core" should "execute add and addi instructions in 4 cycles per instruction and retire in order" in {
+  "Core" should "execute add and addi instructions in 5 cycles per instruction and retire in order" in {
     val program = Seq(
       Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 10L),
       Encoding.encodeAddi(OperandType.S64, rd = 2, rs1 = 0, imm = 0xffffffffL),
@@ -248,6 +248,13 @@ class CoreSpec extends AnyFlatSpec {
       dut.clock.step()
       dut.reset.poke(false.B)
 
+      // Wait for RegFile reset scrub (63 cycles) before first fetch
+      for (_ <- 0 until 63) {
+        dut.io.imem.req.valid.expect(false.B)
+        dut.io.retire.valid.expect(false.B)
+        dut.clock.step()
+      }
+
       // Cycle 0: sFetch (req.valid = true, retire.valid = false)
       dut.io.imem.req.valid.expect(true.B)
       dut.io.imem.req.bits.addr.expect(0.U)
@@ -262,12 +269,17 @@ class CoreSpec extends AnyFlatSpec {
       dut.clock.step()
       dut.io.imem.resp.valid.poke(false.B)
 
-      // Cycle 2: sExecute
+      // Cycle 2: sRegRead
       dut.io.retire.valid.expect(false.B)
       dut.io.dmem.req.valid.expect(false.B)
       dut.clock.step()
 
-      // Cycle 3: sRetire
+      // Cycle 3: sExecute
+      dut.io.retire.valid.expect(false.B)
+      dut.io.dmem.req.valid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 4: sRetire
       dut.io.retire.valid.expect(true.B)
       dut.io.retire.pc.expect(0.U)
       dut.io.retire.wbValid.expect(true.B)
@@ -276,7 +288,7 @@ class CoreSpec extends AnyFlatSpec {
       dut.io.retire.memValid.expect(false.B)
       dut.clock.step()
 
-      // Cycle 4: back to sFetch with pc = 8, retire.valid = false
+      // Cycle 5: back to sFetch with pc = 8, retire.valid = false
       dut.io.retire.valid.expect(false.B)
       dut.io.imem.req.valid.expect(true.B)
       dut.io.imem.req.bits.addr.expect(8.U)
@@ -435,7 +447,7 @@ class CoreSpec extends AnyFlatSpec {
     }
   }
 
-  it should "take 6 cycles for active LSU instructions (sFetch -> sDecodeRead -> sExecute -> sMemReq -> sMemWait -> sRetire)" in {
+  it should "take 7 cycles for active LSU instructions (sFetch -> sDecodeRead -> sRegRead -> sExecute -> sMemReq -> sMemWait -> sRetire)" in {
     val program = Seq(
       Encoding.encodeStore(
         space = AddressSpace.Generic,
@@ -459,6 +471,13 @@ class CoreSpec extends AnyFlatSpec {
       dut.clock.step()
       dut.reset.poke(false.B)
 
+      // Wait for RegFile reset scrub (63 cycles) before first fetch
+      for (_ <- 0 until 63) {
+        dut.io.imem.req.valid.expect(false.B)
+        dut.io.dmem.req.valid.expect(false.B)
+        dut.clock.step()
+      }
+
       // Cycle 0: sFetch
       dut.io.imem.req.valid.expect(true.B)
       dut.io.dmem.req.valid.expect(false.B)
@@ -471,26 +490,31 @@ class CoreSpec extends AnyFlatSpec {
       dut.clock.step()
       dut.io.imem.resp.valid.poke(false.B)
 
-      // Cycle 2: sExecute (computes and registers addr/wdata; dmem.req.valid low)
+      // Cycle 2: sRegRead (latches RegFile outputs into operand registers)
       dut.io.dmem.req.valid.expect(false.B)
       dut.io.retire.valid.expect(false.B)
       dut.clock.step()
 
-      // Cycle 3: sMemReq (dmem.req.valid high, driven from registers)
+      // Cycle 3: sExecute (computes and registers addr/wdata; dmem.req.valid low)
+      dut.io.dmem.req.valid.expect(false.B)
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 4: sMemReq (dmem.req.valid high, driven from registers)
       dut.io.dmem.req.valid.expect(true.B)
       dut.io.dmem.req.bits.isWrite.expect(true.B)
       dut.io.dmem.req.bits.addr.expect(16.U)
       dut.io.retire.valid.expect(false.B)
       dut.clock.step()
 
-      // Cycle 4: sMemWait (dmem.req.valid low, resp.valid high)
+      // Cycle 5: sMemWait (dmem.req.valid low, resp.valid high)
       dut.io.dmem.req.valid.expect(false.B)
       dut.io.retire.valid.expect(false.B)
       dut.io.dmem.resp.valid.poke(true.B)
       dut.clock.step()
       dut.io.dmem.resp.valid.poke(false.B)
 
-      // Cycle 5: sRetire
+      // Cycle 6: sRetire
       dut.io.retire.valid.expect(true.B)
       dut.io.retire.memValid.expect(true.B)
       dut.io.retire.memIsWrite.expect(true.B)
@@ -498,7 +522,7 @@ class CoreSpec extends AnyFlatSpec {
       dut.io.retire.wbValid.expect(false.B)
       dut.clock.step()
 
-      // Cycle 6: back to sFetch
+      // Cycle 7: back to sFetch
       dut.io.retire.valid.expect(false.B)
       dut.io.imem.req.valid.expect(true.B)
       dut.io.imem.req.bits.addr.expect(8.U)

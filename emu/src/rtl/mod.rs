@@ -278,6 +278,13 @@ fn reset_core(core: &mut model::Core<'_>, vcd: &mut VcdSession<'_>) {
     core.reset = 0;
     core.eval();
     vcd.dump();
+    // Wait for RegFile reset scrub to finish so Core enters sFetch cleanly.
+    for _ in 0..GPR_COUNT {
+        if core.io_imem_req_valid != 0 {
+            break;
+        }
+        tick_cycle(core, vcd);
+    }
 }
 
 struct ChannelState {

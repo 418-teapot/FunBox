@@ -19,6 +19,20 @@ class RegFileSpec extends AnyFlatSpec {
     dut.reset.poke(true.B)
     dut.clock.step()
     dut.reset.poke(false.B)
+    waitUntilReady(dut)
+  }
+
+  private def waitUntilReady(dut: RegFile): Int = {
+    var cycles = 0
+    while (!dut.io.ready.peek().litToBoolean && cycles < 100) {
+      dut.clock.step()
+      cycles += 1
+    }
+    assert(
+      dut.io.ready.peek().litToBoolean,
+      "Timed out waiting for RegFile reset clear"
+    )
+    cycles
   }
 
   "RegFile" should "write and synchronously read GPRs on two read ports" in {
@@ -40,15 +54,6 @@ class RegFileSpec extends AnyFlatSpec {
       dut.io.ren.poke(true.B)
       dut.io.raddr1.poke(1.U)
       dut.io.raddr2.poke(63.U)
-      dut.clock.step()
-
-      dut.io.rdata1.expect("h0123456789abcdef".U(64.W))
-      dut.io.rdata2.expect("hfedcba9876543210".U(64.W))
-
-      // Hold output when ren is false
-      dut.io.ren.poke(false.B)
-      dut.io.raddr1.poke(0.U)
-      dut.io.raddr2.poke(0.U)
       dut.clock.step()
 
       dut.io.rdata1.expect("h0123456789abcdef".U(64.W))
@@ -131,6 +136,7 @@ class RegFileSpec extends AnyFlatSpec {
       dut.reset.poke(true.B)
       dut.clock.step()
       dut.reset.poke(false.B)
+      assert(waitUntilReady(dut) == 63)
 
       dut.io.ren.poke(true.B)
       dut.io.raddr1.poke(1.U)

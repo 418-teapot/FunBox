@@ -411,4 +411,137 @@ class IntAluSpec extends AnyFlatSpec {
       )
     }
   }
+
+  private def refIntAlu(
+      opType: Int,
+      sat: Boolean,
+      isAddi: Boolean,
+      rs1: BigInt,
+      rs2OrImm: BigInt
+  ): BigInt = {
+    val signed = (opType & 1) != 0
+    val width = (opType >> 1) match {
+      case 0 => 64
+      case 1 => 32
+      case 2 => 16
+      case 3 => 8
+    }
+    val rhsWord = if (isAddi) {
+      val imm32 = rs2OrImm & BigInt("ffffffff", 16)
+      if (signed && imm32.testBit(31)) {
+        (BigInt("ffffffff00000000", 16) | imm32)
+      } else {
+        imm32
+      }
+    } else {
+      rs2OrImm & u64Max
+    }
+    val mask = (BigInt(1) << width) - 1
+    val lhs = rs1 & mask
+    val rhs = rhsWord & mask
+    val sum = lhs + rhs
+    val wrap = sum & mask
+    val laneRes = if (!signed) {
+      if (sat && sum.testBit(width)) mask else wrap
+    } else {
+      val lSign = lhs.testBit(width - 1)
+      val rSign = rhs.testBit(width - 1)
+      val sSign = wrap.testBit(width - 1)
+      val overflow = (lSign == rSign) && (sSign != lSign)
+      val sMin = BigInt(1) << (width - 1)
+      val sMax = sMin - 1
+      if (sat && overflow) (if (lSign) sMin else sMax) else wrap
+    }
+    if (width == 64) {
+      laneRes
+    } else if (signed && laneRes.testBit(width - 1)) {
+      val hiMask = u64Max ^ mask
+      hiMask | laneRes
+    } else {
+      laneRes
+    }
+  }
+
+  it should "match reference semantics across all widths, boundaries, and random vectors" in {
+    val boundaryVals = Seq(
+      BigInt(0),
+      BigInt(1),
+      BigInt("7f", 16),
+      BigInt("80", 16),
+      BigInt("ff", 16),
+      BigInt("7fff", 16),
+      BigInt("8000", 16),
+      BigInt("ffff", 16),
+      BigInt("7fffffff", 16),
+      BigInt("80000000", 16),
+      BigInt("ffffffff", 16),
+      s64Max,
+      s64Min,
+      u64Max,
+      BigInt("deadbeef7f7f7f7f", 16),
+      BigInt("cafebabe80808080", 16)
+    )
+    val rng = new scala.util.Random(0x5eed1234L)
+    val opTypes = Seq(
+      OperandType.U64,
+      OperandType.S64,
+      OperandType.U32,
+      OperandType.S32,
+      OperandType.U16,
+      OperandType.S16,
+      OperandType.U8,
+      OperandType.S8
+    )
+
+    simulate(new IntAlu) { dut =>
+      val cases = scala.collection.mutable.ArrayBuffer.empty[AluCase]
+      for {
+        opType <- opTypes
+        sat <- Seq(false, true)
+        isAddi <- Seq(false, true)
+      } {
+        for {
+          a <- boundaryVals
+          b <- Seq(
+            BigInt(0),
+            BigInt(1),
+            BigInt("7f", 16),
+            BigInt("80", 16),
+            BigInt("ff", 16),
+            BigInt("7fff", 16),
+            BigInt("8000", 16),
+            BigInt("7fffffff", 16),
+            BigInt("80000000", 16),
+            BigInt("ffffffff", 16),
+            s64Max,
+            s64Min,
+            u64Max
+          )
+        } {
+          val rhsArg = if (isAddi) b & BigInt("ffffffff", 16) else b
+          cases += AluCase(
+            opType,
+            sat,
+            isAddi,
+            a,
+            rhsArg,
+            refIntAlu(opType, sat, isAddi, a, rhsArg)
+          )
+        }
+        for (_ <- 0 until 16) {
+          val a = BigInt(64, rng)
+          val rhsArg = if (isAddi) BigInt(32, rng) else BigInt(64, rng)
+          cases += AluCase(
+            opType,
+            sat,
+            isAddi,
+            a,
+            rhsArg,
+            refIntAlu(opType, sat, isAddi, a, rhsArg)
+          )
+        }
+      }
+      runCases(dut, cases.toSeq)
+    }
+  }
 }
