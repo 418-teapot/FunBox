@@ -268,7 +268,7 @@ impl Memory {
         let size = width.bytes();
         let align = u64::from(width.bits() / 8);
 
-        if address % align != 0 {
+        if !address.is_multiple_of(align) {
             return Err(MemoryError::Unaligned {
                 space,
                 address,
@@ -359,7 +359,7 @@ impl Memory {
         let size = width.bytes();
         let align = u64::from(width.bits() / 8);
 
-        if address % align != 0 {
+        if !address.is_multiple_of(align) {
             return Err(MemoryError::Unaligned {
                 space,
                 address,

@@ -50,7 +50,10 @@ pub fn read(usage: &str, allow_verify: bool) -> Result<Arguments, String> {
             .to_str()
             .is_some_and(|argument| argument.starts_with('-'))
         {
-            return Err(format!("unknown option {argument:?}\n{usage}"));
+            return Err(format!(
+                "unknown option {}\n{usage}",
+                argument.display()
+            ));
         } else if input.replace(PathBuf::from(argument)).is_some() {
             return Err("the command takes one input file".to_owned());
         }

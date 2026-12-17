@@ -38,7 +38,7 @@ fn split_spec<'a>(
     expected: &str,
 ) -> Result<(&'a str, &'a str, &'a str), String> {
     let Some(text) = spec.to_str() else {
-        return Err(format!("invalid {flag} specification {spec:?}"));
+        return Err(format!("invalid {flag} specification {}", spec.display()));
     };
     let Some((location, file)) = text.split_once('=') else {
         return Err(format!(

@@ -70,29 +70,22 @@ pub fn encode(instructions: &[Instruction]) -> Vec<u8> {
 /// Returns [`Error::InvalidWord`] for the first word that does not encode an
 /// instruction, and [`Error::Truncated`] when the input ends inside a word.
 pub fn decode(bytes: &[u8]) -> Result<Vec<Instruction>, Error> {
-    let mut instructions = Vec::with_capacity(bytes.len() / WIDTH);
+    let (chunks, remainder) = bytes.as_chunks::<WIDTH>();
+    let mut instructions = Vec::with_capacity(chunks.len());
 
-    for (index, chunk) in bytes.chunks_exact(WIDTH).enumerate() {
+    for (index, chunk) in chunks.iter().enumerate() {
         let offset = index * WIDTH;
-        let mut word = [0_u8; WIDTH];
-
-        for (byte, read) in word.iter_mut().zip(chunk) {
-            *byte = *read;
-        }
-
-        let word = u64::from_le_bytes(word);
+        let word = u64::from_le_bytes(*chunk);
         let instruction = crate::decode(word)
             .map_err(|_| Error::InvalidWord { offset, word })?;
 
         instructions.push(instruction);
     }
 
-    let remaining = bytes.len() % WIDTH;
-
-    if remaining != 0 {
+    if !remainder.is_empty() {
         return Err(Error::Truncated {
-            offset: bytes.len() - remaining,
-            remaining,
+            offset: chunks.len() * WIDTH,
+            remaining: remainder.len(),
         });
     }
 

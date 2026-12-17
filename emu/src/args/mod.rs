@@ -64,7 +64,10 @@ where
     } else if subcommand == "diff" {
         (false, DIFF_USAGE)
     } else {
-        return Err(format!("unknown subcommand {subcommand:?}\n{TOP_USAGE}"));
+        return Err(format!(
+            "unknown subcommand {}\n{TOP_USAGE}",
+            subcommand.display()
+        ));
     };
 
     let mut input = None;
@@ -120,7 +123,7 @@ where
             }
             max_cycles = Some(cycles);
         } else if arg.to_str().is_some_and(|text| text.starts_with('-')) {
-            return Err(format!("unknown option {arg:?}\n{usage}"));
+            return Err(format!("unknown option {}\n{usage}", arg.display()));
         } else if input.replace(PathBuf::from(arg)).is_some() {
             return Err("the command takes one input file".to_owned());
         }
@@ -151,7 +154,7 @@ where
 
 fn parse_usize(value: &OsStr, flag: &str) -> Result<usize, String> {
     let Some(text) = value.to_str() else {
-        return Err(format!("invalid {flag} value {value:?}"));
+        return Err(format!("invalid {flag} value {}", value.display()));
     };
     let parsed = parse_u64(text)
         .and_then(|num| usize::try_from(num).ok())

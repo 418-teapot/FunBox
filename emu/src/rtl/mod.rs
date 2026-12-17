@@ -366,7 +366,7 @@ fn drive_imem(
     }
 
     let addr = core.io_imem_req_bits_addr;
-    if addr % (INSTR_BYTES as u64) != 0 {
+    if !addr.is_multiple_of(INSTR_BYTES as u64) {
         return Err(format!(
             "cycle {cycle}: unaligned imem fetch address 0x{addr:016x}"
         ));

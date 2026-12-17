@@ -128,7 +128,7 @@ fn handle_imem_req<T: Transport>(
     addr: u64,
 ) -> Result<(), String> {
     let instr_bytes = INSTR_BYTES as u64;
-    if addr % instr_bytes != 0 {
+    if !addr.is_multiple_of(instr_bytes) {
         return Err(format!("unaligned imem fetch address 0x{}", hex(addr)));
     }
     let word_idx = usize::try_from(addr / instr_bytes).map_err(|_| {

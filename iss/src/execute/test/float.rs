@@ -560,7 +560,7 @@ impl FixedFormat {
             return sign;
         }
 
-        let leading = u64::BITS - magnitude.leading_zeros();
+        let leading = magnitude.bit_width();
         let unit = 1_u64 << leading.saturating_sub(1 + self.frac_bits);
         let (steps, lost) = (magnitude / unit, magnitude % unit);
 
@@ -737,7 +737,7 @@ impl FnuzFormat {
         let field = if magnitude < (1_u64 << self.frac_bits) {
             0
         } else {
-            let leading = u64::BITS - magnitude.leading_zeros();
+            let leading = magnitude.bit_width();
 
             u64::from(leading) - u64::from(self.frac_bits)
         };
@@ -780,7 +780,7 @@ impl FnuzFormat {
 
         let largest = self.largest();
 
-        let leading = u64::BITS - magnitude.leading_zeros();
+        let leading = magnitude.bit_width();
         let unit = 1_u64 << leading.saturating_sub(1 + self.frac_bits);
         let (steps, lost) = (magnitude / unit, magnitude % unit);
 

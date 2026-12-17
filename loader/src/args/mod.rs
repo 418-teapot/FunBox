@@ -137,9 +137,12 @@ impl RawArgs {
             let spec = iter.next().ok_or_else(|| usage.to_owned())?;
             self.dumps.push(parse_dump(spec.as_ref())?);
         } else if arg.to_str().is_some_and(|text| text.starts_with('-')) {
-            return Err(format!("unknown option {arg:?}\n{usage}"));
+            return Err(format!("unknown option {}\n{usage}", arg.display()));
         } else if kind == Subcommand::Ping {
-            return Err(format!("unexpected argument {arg:?}\n{usage}"));
+            return Err(format!(
+                "unexpected argument {}\n{usage}",
+                arg.display()
+            ));
         } else if self.input.replace(PathBuf::from(arg)).is_some() {
             return Err("the command takes one input file".to_owned());
         }
@@ -205,7 +208,10 @@ where
     } else if subcommand == "diff" {
         Subcommand::Diff
     } else {
-        return Err(format!("unknown subcommand {subcommand:?}\n{TOP_USAGE}"));
+        return Err(format!(
+            "unknown subcommand {}\n{TOP_USAGE}",
+            subcommand.display()
+        ));
     };
 
     let mut raw = RawArgs::new();
@@ -217,7 +223,7 @@ where
 
 fn parse_port(value: &OsStr) -> Result<String, String> {
     let Some(text) = value.to_str() else {
-        return Err(format!("invalid --port device path {value:?}"));
+        return Err(format!("invalid --port device path {}", value.display()));
     };
     if text.is_empty() {
         return Err("--port device path cannot be empty".to_owned());
@@ -227,7 +233,7 @@ fn parse_port(value: &OsStr) -> Result<String, String> {
 
 fn parse_baud(value: &OsStr) -> Result<u32, String> {
     let Some(text) = value.to_str() else {
-        return Err(format!("invalid --baud value {value:?}"));
+        return Err(format!("invalid --baud value {}", value.display()));
     };
     let parsed = parse_u64(text)
         .and_then(|num| u32::try_from(num).ok())
