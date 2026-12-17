@@ -10,7 +10,9 @@ class UartRxIO extends Bundle {
   val out = Valid(UInt(8.W))
 }
 
-/** UART receiver with 2-stage input synchronizer and mid-bit sampling. */
+/** UART receiver with 2-stage synchronizer, falling-edge start detect, and
+  * mid-bit sampling.
+  */
 class UartRx extends Module {
   val io = IO(new UartRxIO)
 
@@ -20,6 +22,8 @@ class UartRx extends Module {
 
   private val rxSync1 = RegNext(io.rx, true.B)
   private val rxSync2 = RegNext(rxSync1, true.B)
+  private val rxPrev = RegNext(rxSync2, true.B)
+  private val rxFall = rxPrev && !rxSync2
 
   private val state = RegInit(State.sIdle)
   private val cycleCnt = RegInit(0.U(16.W))
@@ -35,7 +39,7 @@ class UartRx extends Module {
 
   switch(state) {
     is(State.sIdle) {
-      when(!rxSync2) {
+      when(rxFall) {
         state := State.sStart
         cycleCnt := 1.U
       }
@@ -98,22 +102,17 @@ class UartTx extends Module {
   private val cycleCnt = RegInit(0.U(16.W))
   private val bitIdx = RegInit(0.U(3.W))
   private val shiftReg = RegInit(0.U(8.W))
+  private val txReg = RegInit(true.B)
 
   io.in.ready := state === State.sIdle
-  io.tx := MuxLookup(state, true.B)(
-    Seq(
-      State.sIdle -> true.B,
-      State.sStart -> false.B,
-      State.sData -> shiftReg(0),
-      State.sStop -> true.B
-    )
-  )
+  io.tx := txReg
 
   switch(state) {
     is(State.sIdle) {
       when(io.in.fire) {
         shiftReg := io.in.bits
         cycleCnt := 1.U
+        txReg := false.B
         state := State.sStart
       }
     }
@@ -121,6 +120,7 @@ class UartTx extends Module {
       when(cycleCnt >= io.baudCycles) {
         cycleCnt := 1.U
         bitIdx := 0.U
+        txReg := shiftReg(0)
         state := State.sData
       }.otherwise {
         cycleCnt := cycleCnt + 1.U
@@ -131,9 +131,11 @@ class UartTx extends Module {
         cycleCnt := 1.U
         shiftReg := shiftReg >> 1
         when(bitIdx === 7.U) {
+          txReg := true.B
           state := State.sStop
         }.otherwise {
           bitIdx := bitIdx + 1.U
+          txReg := shiftReg(1)
         }
       }.otherwise {
         cycleCnt := cycleCnt + 1.U
@@ -141,6 +143,7 @@ class UartTx extends Module {
     }
     is(State.sStop) {
       when(cycleCnt >= io.baudCycles) {
+        txReg := true.B
         state := State.sIdle
       }.otherwise {
         cycleCnt := cycleCnt + 1.U

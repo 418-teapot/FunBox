@@ -64,10 +64,19 @@ class UartBridge extends Module {
   private val rxPayloadIdx = RegInit(0.U(3.W))
   private val rxPayload = RegInit(VecInit(Seq.fill(8)(0.U(8.W))))
 
+  private object TxKind extends ChiselEnum {
+    val kImm, kRetire, kImem, kDmem = Value
+  }
+
   private val rspStatus = RegInit(0.U(8.W))
-  private val rspLen = RegInit(0.U(6.W))
+  private val hasPayload = RegInit(false.B)
+  private val txKind = RegInit(TxKind.kImm)
+  private val fieldIdx = RegInit(0.U(3.W))
+  private val byteIdx = RegInit(0.U(3.W))
+  private val txImmByte = RegInit(0.U(8.W))
+  private val txByteReg = RegInit(0.U(8.W))
+  private val txLastByte = RegInit(false.B)
   private val txXor = RegInit(0.U(8.W))
-  private val txBuf = RegInit(VecInit(Seq.fill(43)(0.U(8.W))))
 
   private val coreResetReg = RegInit(false.B)
   private val resetCnt = RegInit(0.U(2.W))
@@ -88,11 +97,9 @@ class UartBridge extends Module {
 
   private val imemReqReadyReg = RegInit(false.B)
   private val imemRespValidReg = RegInit(false.B)
-  private val imemWordReg = RegInit(0.U(64.W))
 
   private val dmemReqReadyReg = RegInit(false.B)
   private val dmemRespValidReg = RegInit(false.B)
-  private val dmemRdataReg = RegInit(0.U(64.W))
 
   imemReqReadyReg := false.B
   imemRespValidReg := imemReqReadyReg && !coreResetReg
@@ -106,31 +113,161 @@ class UartBridge extends Module {
     dmemRespValidReg := false.B
   }
 
+  private val rxWord64 = Cat((0 until 8).reverse.map(rxPayload(_)))
+
   io.coreReset := coreResetReg
   io.imem.req.ready := imemReqReadyReg
   io.imem.resp.valid := imemRespValidReg
-  io.imem.resp.bits := imemWordReg
+  io.imem.resp.bits := rxWord64
   io.dmem.req.ready := dmemReqReadyReg
   io.dmem.resp.valid := dmemRespValidReg
-  io.dmem.resp.bits.rdata := dmemRdataReg
+  io.dmem.resp.bits.rdata := rxWord64
 
   tx.io.in.valid := false.B
   tx.io.in.bits := 0.U
 
-  private def writeLe64(buf: Vec[UInt], offset: Int, value: UInt): Unit = {
-    for (i <- 0 until 8) {
-      buf(offset + i) := value(i * 8 + 7, i * 8)
+  private def selectByte(value: UInt, idx: UInt): UInt =
+    VecInit((0 until 8).map(i => value(i * 8 + 7, i * 8)))(idx)
+
+  private val retireWbFlags =
+    Cat(retireLatch.wbValid, 0.U(1.W), retireLatch.wbAddr)
+  private val retireMemFlags0 = Cat(
+    retireLatch.memValid,
+    retireLatch.memIsWrite,
+    retireLatch.memSpace(2, 0),
+    0.U(1.W),
+    retireLatch.memWidth(1, 0)
+  )
+  private val retireMemFlags1 = Cat(0.U(5.W), retireLatch.memCache(2, 0))
+  private val dmemFlags0 = Cat(
+    io.dmem.req.bits.isWrite,
+    0.U(1.W),
+    io.dmem.req.bits.space(2, 0),
+    0.U(1.W),
+    io.dmem.req.bits.accessWidth(1, 0)
+  )
+  private val dmemFlags1 = Cat(0.U(5.W), io.dmem.req.bits.cache(2, 0))
+
+  private sealed trait TxField
+  private case class WordField(value: UInt) extends TxField
+  private case class ByteField(value: UInt) extends TxField
+
+  // Declarative per-kind payload layouts; indices and widths are derived below
+  // to avoid hand-maintained mux indices while preserving two-level selection.
+  private val txLayouts: Seq[(TxKind.Type, Seq[TxField])] = Seq(
+    TxKind.kImm -> Seq(ByteField(txImmByte)),
+    TxKind.kRetire -> Seq(
+      WordField(retireLatch.pc),
+      WordField(retireLatch.word),
+      ByteField(retireWbFlags),
+      WordField(retireLatch.wbData),
+      ByteField(retireMemFlags0),
+      ByteField(retireMemFlags1),
+      WordField(retireLatch.memAddr),
+      WordField(retireLatch.memValue)
+    ),
+    TxKind.kImem -> Seq(WordField(io.imem.req.bits.addr)),
+    TxKind.kDmem -> Seq(
+      ByteField(dmemFlags0),
+      ByteField(dmemFlags1),
+      WordField(io.dmem.req.bits.addr),
+      WordField(io.dmem.req.bits.wdata)
+    )
+  )
+
+  private val allWords = txLayouts
+    .flatMap(_._2)
+    .collect { case WordField(v) => v }
+    .distinct
+  private val allFlags = txLayouts
+    .flatMap(_._2)
+    .collect { case ByteField(v) => v }
+    .distinct
+  private val wordIndex = allWords.zipWithIndex.toMap
+  private val flagIndex = allFlags.zipWithIndex.toMap
+  private val wordSelWidth = log2Ceil(allWords.length)
+  private val flagSelWidth = log2Ceil(allFlags.length)
+
+  private val wordBytes = VecInit(allWords.map(selectByte(_, byteIdx)))
+  private val flagBytes = VecInit(allFlags)
+
+  private val perKind = txLayouts.map { case (kind, fields) =>
+    require(
+      isPow2(fields.length),
+      s"TxKind $kind field count (${fields.length}) must be a power of 2"
+    )
+    val (isWord, wSel, fSel) = if (fields.length == 1) {
+      fields.head match {
+        case WordField(v) =>
+          (true.B, wordIndex(v).U(wordSelWidth.W), 0.U(flagSelWidth.W))
+        case ByteField(v) =>
+          (false.B, 0.U(wordSelWidth.W), flagIndex(v).U(flagSelWidth.W))
+      }
+    } else {
+      val idxLow = fieldIdx(log2Ceil(fields.length) - 1, 0)
+      val isWordVec = VecInit(fields.map(_.isInstanceOf[WordField].B))
+      val wSelVec = VecInit(fields.map {
+        case WordField(v) => wordIndex(v).U(wordSelWidth.W)
+        case ByteField(_) => 0.U(wordSelWidth.W)
+      })
+      val fSelVec = VecInit(fields.map {
+        case WordField(_) => 0.U(flagSelWidth.W)
+        case ByteField(v) => flagIndex(v).U(flagSelWidth.W)
+      })
+      (isWordVec(idxLow), wSelVec(idxLow), fSelVec(idxLow))
+    }
+    (kind, isWord, wSel, fSel, (fields.length - 1).U(fieldIdx.getWidth.W))
+  }
+
+  private val fieldIsWord =
+    MuxLookup(txKind, false.B)(perKind.map(e => e._1 -> e._2))
+  private val wordSel =
+    MuxLookup(txKind, 0.U(wordSelWidth.W))(perKind.map(e => e._1 -> e._3))
+  private val flagSel =
+    MuxLookup(txKind, 0.U(flagSelWidth.W))(perKind.map(e => e._1 -> e._4))
+  private val lastField =
+    MuxLookup(txKind, 0.U(fieldIdx.getWidth.W))(perKind.map(e => e._1 -> e._5))
+
+  private val txPayloadByte =
+    Mux(fieldIsWord, wordBytes(wordSel), flagBytes(flagSel))
+  private val isLastByteOfField = !fieldIsWord || (byteIdx === 7.U)
+  private val isLastPayloadByte = (fieldIdx === lastField) && isLastByteOfField
+
+  private def advanceTxCursor(): Unit = {
+    when(isLastByteOfField) {
+      fieldIdx := fieldIdx + 1.U
+      byteIdx := 0.U
+    }.otherwise {
+      byteIdx := byteIdx + 1.U
     }
   }
 
-  private def startError(errCode: Int): Unit = {
-    rspStatus := UartProtocol.RspErr.U
-    rspLen := 1.U
-    txBuf(0) := errCode.U
+  private def prefetchNextByte(): Unit = {
+    txByteReg := txPayloadByte
+    txLastByte := isLastPayloadByte
+    when(!isLastPayloadByte) {
+      advanceTxCursor()
+    }
+  }
+
+  private def startResponse(
+      status: Int,
+      kind: Option[TxKind.Type] = None,
+      immByte: Option[Int] = None
+  ): Unit = {
+    rspStatus := status.U
+    hasPayload := kind.isDefined.B
+    kind.foreach { k =>
+      txKind := k
+      fieldIdx := 0.U
+      byteIdx := 0.U
+    }
+    immByte.foreach(b => txImmByte := b.U)
     state := State.sTxMagic
   }
 
-  private val rxWord64 = Cat((0 until 8).reverse.map(rxPayload(_)))
+  private def startError(errCode: Int): Unit =
+    startResponse(UartProtocol.RspErr, Some(TxKind.kImm), Some(errCode))
 
   switch(state) {
     is(State.sRxMagic) {
@@ -145,15 +282,15 @@ class UartBridge extends Module {
         cmdReg := cmd
         rxXor := rxXor ^ cmd
         rxPayloadIdx := 0.U
-        val hasPayload =
+        val rxHasPayload =
           (cmd === UartProtocol.CmdImemResp.U) ||
             (cmd === UartProtocol.CmdDmemResp.U)
         val knownNoPayload =
           (cmd === UartProtocol.CmdPing.U) ||
             (cmd === UartProtocol.CmdReset.U) ||
             (cmd === UartProtocol.CmdPoll.U)
-        unknownCmd := !(hasPayload || knownNoPayload)
-        when(hasPayload) {
+        unknownCmd := !(rxHasPayload || knownNoPayload)
+        when(rxHasPayload) {
           state := State.sRxPayload
         }.otherwise {
           state := State.sRxCsum
@@ -180,10 +317,11 @@ class UartBridge extends Module {
         }.otherwise {
           switch(cmdReg) {
             is(UartProtocol.CmdPing.U) {
-              rspStatus := UartProtocol.RspPong.U
-              rspLen := 1.U
-              txBuf(0) := UartProtocol.Version.U
-              state := State.sTxMagic
+              startResponse(
+                UartProtocol.RspPong,
+                Some(TxKind.kImm),
+                Some(UartProtocol.Version)
+              )
             }
             is(UartProtocol.CmdReset.U) {
               coreResetReg := true.B
@@ -193,50 +331,13 @@ class UartBridge extends Module {
             is(UartProtocol.CmdPoll.U) {
               when(retirePending) {
                 clearRetirePending := true.B
-                rspStatus := UartProtocol.RspEvRetire.U
-                rspLen := 43.U
-                writeLe64(txBuf, 0, retireLatch.pc)
-                writeLe64(txBuf, 8, retireLatch.word)
-                txBuf(16) := Cat(
-                  retireLatch.wbValid,
-                  0.U(1.W),
-                  retireLatch.wbAddr
-                )
-                writeLe64(txBuf, 17, retireLatch.wbData)
-                txBuf(25) := Cat(
-                  retireLatch.memValid,
-                  retireLatch.memIsWrite,
-                  retireLatch.memSpace(2, 0),
-                  0.U(1.W),
-                  retireLatch.memWidth(1, 0)
-                )
-                txBuf(26) := Cat(0.U(5.W), retireLatch.memCache(2, 0))
-                writeLe64(txBuf, 27, retireLatch.memAddr)
-                writeLe64(txBuf, 35, retireLatch.memValue)
-                state := State.sTxMagic
+                startResponse(UartProtocol.RspEvRetire, Some(TxKind.kRetire))
               }.elsewhen(io.imem.req.valid) {
-                rspStatus := UartProtocol.RspEvImemReq.U
-                rspLen := 8.U
-                writeLe64(txBuf, 0, io.imem.req.bits.addr)
-                state := State.sTxMagic
+                startResponse(UartProtocol.RspEvImemReq, Some(TxKind.kImem))
               }.elsewhen(io.dmem.req.valid) {
-                rspStatus := UartProtocol.RspEvDmemReq.U
-                rspLen := 18.U
-                txBuf(0) := Cat(
-                  io.dmem.req.bits.isWrite,
-                  0.U(1.W),
-                  io.dmem.req.bits.space(2, 0),
-                  0.U(1.W),
-                  io.dmem.req.bits.accessWidth(1, 0)
-                )
-                txBuf(1) := Cat(0.U(5.W), io.dmem.req.bits.cache(2, 0))
-                writeLe64(txBuf, 2, io.dmem.req.bits.addr)
-                writeLe64(txBuf, 10, io.dmem.req.bits.wdata)
-                state := State.sTxMagic
+                startResponse(UartProtocol.RspEvDmemReq, Some(TxKind.kDmem))
               }.otherwise {
-                rspStatus := UartProtocol.RspEvBusy.U
-                rspLen := 0.U
-                state := State.sTxMagic
+                startResponse(UartProtocol.RspEvBusy)
               }
             }
             is(UartProtocol.CmdImemResp.U) {
@@ -244,10 +345,7 @@ class UartBridge extends Module {
                 startError(UartProtocol.ErrInvalidState)
               }.otherwise {
                 imemReqReadyReg := true.B
-                imemWordReg := rxWord64
-                rspStatus := UartProtocol.RspAck.U
-                rspLen := 0.U
-                state := State.sTxMagic
+                startResponse(UartProtocol.RspAck)
               }
             }
             is(UartProtocol.CmdDmemResp.U) {
@@ -255,10 +353,7 @@ class UartBridge extends Module {
                 startError(UartProtocol.ErrInvalidState)
               }.otherwise {
                 dmemReqReadyReg := true.B
-                dmemRdataReg := rxWord64
-                rspStatus := UartProtocol.RspAck.U
-                rspLen := 0.U
-                state := State.sTxMagic
+                startResponse(UartProtocol.RspAck)
               }
             }
           }
@@ -268,9 +363,7 @@ class UartBridge extends Module {
     is(State.sReset) {
       when(resetCnt === 2.U) {
         coreResetReg := false.B
-        rspStatus := UartProtocol.RspAck.U
-        rspLen := 0.U
-        state := State.sTxMagic
+        startResponse(UartProtocol.RspAck)
       }.otherwise {
         resetCnt := resetCnt + 1.U
       }
@@ -288,27 +381,23 @@ class UartBridge extends Module {
       tx.io.in.bits := rspStatus
       when(tx.io.in.fire) {
         txXor := txXor ^ rspStatus
-        when(rspLen === 0.U) {
+        when(!hasPayload) {
           state := State.sTxCsum
         }.otherwise {
+          prefetchNextByte()
           state := State.sTxPayload
         }
       }
     }
     is(State.sTxPayload) {
-      val b = txBuf(0)
       tx.io.in.valid := true.B
-      tx.io.in.bits := b
+      tx.io.in.bits := txByteReg
       when(tx.io.in.fire) {
-        txXor := txXor ^ b
-        for (i <- 0 until 42) {
-          txBuf(i) := txBuf(i + 1)
-        }
-        txBuf(42) := 0.U
-        when(rspLen === 1.U) {
+        txXor := txXor ^ txByteReg
+        when(txLastByte) {
           state := State.sTxCsum
         }.otherwise {
-          rspLen := rspLen - 1.U
+          prefetchNextByte()
         }
       }
     }

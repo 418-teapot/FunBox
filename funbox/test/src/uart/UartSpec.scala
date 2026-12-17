@@ -190,6 +190,82 @@ class UartSpec extends AnyFlatSpec {
     }
   }
 
+  "UartRx" should "ignore sustained low break and framing-error frames then recover" in {
+    simulate(new UartRx) { dut =>
+      val baud = 8
+      dut.io.baudCycles.poke(baud.U)
+      dut.io.rx.poke(true.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+      dut.clock.step(3)
+
+      // Hold line low across >3 frame durations (line break): must emit nothing.
+      dut.io.rx.poke(false.B)
+      for (_ <- 0 until (baud * 35)) {
+        assert(!dut.io.out.valid.peek().litToBoolean)
+        dut.clock.step()
+      }
+
+      // Return idle high, then send a frame with stop bit = 0 (framing error).
+      dut.io.rx.poke(true.B)
+      for (_ <- 0 until (baud * 2)) {
+        assert(!dut.io.out.valid.peek().litToBoolean)
+        dut.clock.step()
+      }
+      dut.io.rx.poke(false.B) // start bit
+      for (_ <- 0 until baud) {
+        assert(!dut.io.out.valid.peek().litToBoolean)
+        dut.clock.step()
+      }
+      val badByte = 0x55
+      for (bit <- 0 until 8) {
+        dut.io.rx.poke(((badByte >> bit) & 1) != 0)
+        for (_ <- 0 until baud) {
+          assert(!dut.io.out.valid.peek().litToBoolean)
+          dut.clock.step()
+        }
+      }
+      dut.io.rx.poke(false.B) // bad stop bit, held low afterward
+      for (_ <- 0 until (baud * 4)) {
+        assert(!dut.io.out.valid.peek().litToBoolean)
+        dut.clock.step()
+      }
+
+      // Return idle high and send two valid back-to-back bytes.
+      dut.io.rx.poke(true.B)
+      dut.clock.step(baud * 2)
+
+      var received = Seq.empty[Int]
+      def stepAndSample(n: Int): Unit = {
+        for (_ <- 0 until n) {
+          if (dut.io.out.valid.peek().litToBoolean) {
+            received = received :+ dut.io.out.bits.peek().litValue.toInt
+          }
+          dut.clock.step()
+        }
+      }
+
+      val expected = Seq(0xa5, 0x3c)
+      for (b <- expected) {
+        dut.io.rx.poke(false.B)
+        stepAndSample(baud)
+        for (bit <- 0 until 8) {
+          dut.io.rx.poke(((b >> bit) & 1) != 0)
+          stepAndSample(baud)
+        }
+        dut.io.rx.poke(true.B)
+        stepAndSample(baud)
+      }
+      stepAndSample(baud * 2)
+
+      assert(
+        received == expected,
+        s"Expected $expected after recovery, got $received"
+      )
+    }
+  }
+
   "UartBridge" should "respond to CMD_PING after discarding non-0xA5 noise bytes" in {
     simulate(new UartBridge) { dut =>
       resetBridge(dut)
