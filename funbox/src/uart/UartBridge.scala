@@ -71,7 +71,6 @@ class UartBridge extends Module {
   private val rspStatus = RegInit(0.U(8.W))
   private val hasPayload = RegInit(false.B)
   private val txKind = RegInit(TxKind.kImm)
-  private val fieldIdx = RegInit(0.U(3.W))
   private val byteIdx = RegInit(0.U(3.W))
   private val txImmByte = RegInit(0.U(8.W))
   private val txByteReg = RegInit(0.U(8.W))
@@ -185,8 +184,10 @@ class UartBridge extends Module {
     .distinct
   private val wordIndex = allWords.zipWithIndex.toMap
   private val flagIndex = allFlags.zipWithIndex.toMap
-  private val wordSelWidth = log2Ceil(allWords.length)
-  private val flagSelWidth = log2Ceil(allFlags.length)
+  private val wordSelWidth = log2Ceil(allWords.length).max(1)
+  private val flagSelWidth = log2Ceil(allFlags.length).max(1)
+  private val fieldIdxWidth = log2Ceil(txLayouts.map(_._2.length).max).max(1)
+  private val fieldIdx = RegInit(0.U(fieldIdxWidth.W))
 
   private val wordBytes = VecInit(allWords.map(selectByte(_, byteIdx)))
   private val flagBytes = VecInit(allFlags)

@@ -23,16 +23,24 @@ class IntAluIO extends Bundle {
 class IntAlu extends Module {
   val io = IO(new IntAluIO)
 
+  private val signed = io.opType(0)
+  private val widthSel = io.opType(2, 1)
+
   private val laneWidths = Seq(64, 32, 16, 8)
+  require(
+    laneWidths.head == IsaConstants.Xlen,
+    "widest lane must equal IsaConstants.Xlen"
+  )
+  require(
+    laneWidths.length <= (1 << widthSel.getWidth),
+    "laneWidths count must fit in widthSel"
+  )
   require(
     laneWidths.zip(laneWidths.tail).forall { case (hi, lo) => hi > lo },
     "laneWidths must be strictly descending to match widthSel encoding"
   )
   private val indexedWidths = laneWidths.zipWithIndex
   private val ascWidths = indexedWidths.reverse
-
-  private val signed = io.opType(0)
-  private val widthSel = io.opType(2, 1)
 
   private val immExt = Mux(
     signed,
