@@ -91,6 +91,7 @@ pub fn spec(
 /// which exercises the predicate operands the ISA defines but no instruction
 /// carries yet: `predicated {pd}, {rs1}`.
 pub static PREDICATED: FormatSpec = FormatSpec {
+    name: "Predicated",
     assembly: "{name} {pd}, {rs1}",
     fields: &[
         FieldSpec {
@@ -124,6 +125,7 @@ pub static PREDICATED: FormatSpec = FormatSpec {
 /// The instruction the tests of the predicate operands assemble, whose format
 /// is [`PREDICATED`].
 pub static PREDICATED_OP: InstructionSpec = InstructionSpec {
+    id: "Predicated",
     name: "predicated",
     operation: Operation::Add,
     format: &PREDICATED,

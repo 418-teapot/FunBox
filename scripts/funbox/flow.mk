@@ -1,12 +1,17 @@
 FUNBOX_MILL ?= mill
 
 # A real file target: phony would rebuild the FPGA on every run.
+FUNBOX_ISA_INPUTS := Cargo.toml Cargo.lock isa/Cargo.toml \
+	$(shell find isa/src -name '*.rs')
+
 FUNBOX_RTL := out/funbox/verilog.dest/FunBox.sv
 FUNBOX_RTL_INPUTS := build.mill .mill-jvm-version \
+	$(FUNBOX_ISA_INPUTS) \
 	$(shell find funbox/src -name '*.scala')
 
 FUNBOX_CORE_RTL := out/funbox/coreVerilog.dest/Core.sv
 FUNBOX_CORE_RTL_INPUTS := build.mill .mill-jvm-version \
+	$(FUNBOX_ISA_INPUTS) \
 	funbox/src/FunBox.scala \
 	$(wildcard funbox/src/isa/*.scala funbox/src/core/*.scala)
 

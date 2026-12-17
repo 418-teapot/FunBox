@@ -9,6 +9,7 @@
 
 pub mod asm;
 pub mod bytecode;
+pub mod scala;
 pub mod verify;
 
 mod instruction;

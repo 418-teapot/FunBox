@@ -385,6 +385,7 @@ fn the_builder_refuses_to_set_a_field_twice() -> TestResult {
 /// A test format with a four-bit immediate, which exercises the width check of
 /// the builder.
 static NARROW: FormatSpec = FormatSpec {
+    name: "Narrow",
     assembly: "{name} {imm}",
     fields: &[
         FieldSpec {
@@ -405,6 +406,7 @@ static NARROW: FormatSpec = FormatSpec {
 
 /// The instruction the width test builds in [`NARROW`].
 static NARROW_OP: InstructionSpec = InstructionSpec {
+    id: "Narrow",
     name: "narrow",
     operation: Operation::Add,
     format: &NARROW,

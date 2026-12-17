@@ -1,6 +1,7 @@
 package build
 
 import mill.*, scalalib.*
+import mill.api.BuildCtx
 import mill.scalalib.scalafmt.ScalafmtModule
 
 object funbox extends ScalaModule with ScalafmtModule {
@@ -23,6 +24,33 @@ object funbox extends ScalaModule with ScalafmtModule {
   def scalacPluginMvnDeps = Seq(
     mvn"org.chipsalliance:::chisel-plugin:7.16.0"
   )
+
+  private val repoRoot = BuildCtx.workspaceRoot
+
+  def isaSources = Task.Sources(
+    repoRoot / "Cargo.toml",
+    repoRoot / "Cargo.lock",
+    repoRoot / "isa" / "Cargo.toml",
+    repoRoot / "isa" / "src"
+  )
+
+  override def generatedSources = Task {
+    val _ = isaSources()
+    val outFile = Task.dest / "IsaDefs.scala"
+    os.proc(
+      "cargo",
+      "run",
+      "--quiet",
+      "-p",
+      "isa",
+      "--bin",
+      "fun-isa-scala",
+      "--",
+      "-o",
+      outFile.toString
+    ).call(cwd = repoRoot)
+    Seq(PathRef(Task.dest))
+  }
 
   def verilog = Task {
     val javaExe = os.Path(System.getProperty("java.home")) / "bin" / "java"

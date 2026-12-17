@@ -19,6 +19,8 @@ pub enum Operation {
 /// The static definition of one instruction.
 #[derive(Debug)]
 pub struct InstructionSpec {
+    /// Unique identifier of this instruction encoding (e.g. `"Add"`, `"Addi"`).
+    pub id: &'static str,
     /// The mnemonic of the instruction.
     pub name: &'static str,
     /// The operation the instruction performs.
@@ -96,6 +98,7 @@ const fn field(
 
 /// The two-register format: `rd` receives the sum of `rs1` and `rs2`.
 static FORMAT_RR: FormatSpec = FormatSpec {
+    name: "RR",
     assembly: "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {rs2}",
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
@@ -113,6 +116,7 @@ static FORMAT_RR: FormatSpec = FormatSpec {
 
 /// The register-immediate format: `rd` receives the sum of `rs1` and `imm`.
 static FORMAT_RI: FormatSpec = FormatSpec {
+    name: "RI",
     assembly: "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {imm}",
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
@@ -129,6 +133,7 @@ static FORMAT_RI: FormatSpec = FormatSpec {
 
 /// The load format: `rd` receives memory at `base + offset` in `space`.
 static FORMAT_LOAD: FormatSpec = FormatSpec {
+    name: "Load",
     assembly: "@{pred} {name}.gpr.{space}.{access_type}{cache} {rd}, {address}",
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
@@ -162,6 +167,7 @@ static FORMAT_LOAD: FormatSpec = FormatSpec {
 
 /// The store format: `rs` is stored to memory at `base + offset` in `space`.
 static FORMAT_STORE: FormatSpec = FormatSpec {
+    name: "Store",
     assembly: "@{pred} {name}.gpr.{space}.{type}{cache} {address}, {rs}",
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
@@ -195,6 +201,7 @@ static FORMAT_STORE: FormatSpec = FormatSpec {
 
 /// The `add` instruction, in the two-register format.
 pub static ADD_RR: InstructionSpec = InstructionSpec {
+    id: "Add",
     name: "add",
     operation: Operation::Add,
     format: &FORMAT_RR,
@@ -203,6 +210,7 @@ pub static ADD_RR: InstructionSpec = InstructionSpec {
 
 /// The `add` instruction, in the register-immediate format.
 pub static ADD_RI: InstructionSpec = InstructionSpec {
+    id: "Addi",
     name: "add",
     operation: Operation::Add,
     format: &FORMAT_RI,
@@ -211,6 +219,7 @@ pub static ADD_RI: InstructionSpec = InstructionSpec {
 
 /// The `load` instruction, in the load format.
 pub static LOAD: InstructionSpec = InstructionSpec {
+    id: "Load",
     name: "load",
     operation: Operation::Load,
     format: &FORMAT_LOAD,
@@ -219,6 +228,7 @@ pub static LOAD: InstructionSpec = InstructionSpec {
 
 /// The `store` instruction, in the store format.
 pub static STORE: InstructionSpec = InstructionSpec {
+    id: "Store",
     name: "store",
     operation: Operation::Store,
     format: &FORMAT_STORE,

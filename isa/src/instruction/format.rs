@@ -87,6 +87,8 @@ impl FieldSpec {
 /// The layout and the assembly template of one instruction format.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FormatSpec {
+    /// Short identifier of the format (e.g. `"RR"`, `"Load"`).
+    pub name: &'static str,
     /// The assembly template of the format, which the tools fill in.
     ///
     /// `{name}` stands for the mnemonic of the instruction, each other

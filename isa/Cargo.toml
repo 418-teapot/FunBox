@@ -18,6 +18,12 @@ path = "src/bin/fun-disasm.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "fun-isa-scala"
+path = "src/bin/fun-isa-scala.rs"
+test = false
+bench = false
+
 [features]
 test-utils = []
 
