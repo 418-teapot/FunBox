@@ -3,8 +3,10 @@ FPGA_PNR_OUTPUTS := $(FPGA_OUT_DIR)/pnr.json \
 	$(FPGA_OUT_DIR)/report.json \
 	$(FPGA_OUT_DIR)/pnr.log
 
+FPGA_CLOCK_PERIOD_PS = $(shell expr 1000000000000 / $(FPGA_CLOCK_HZ))
 FPGA_YOSYS_SCRIPT = read_verilog -sv -DSYNTHESIS \
 	-DCLOCK_HZ=$(FPGA_CLOCK_HZ) $(FPGA_RTL) $(FPGA_BOARD_DIR)/top.sv; \
+	scratchpad -set abc9.D $(FPGA_CLOCK_PERIOD_PS); \
 	synth_gowin -top Top -json $@
 
 .PHONY: fpga fpga-synth fpga-pnr fpga-bitstream fpga-program

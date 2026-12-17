@@ -197,12 +197,12 @@ EXPECTED_TINY = """\
 │ Errors         0                                                     │
 ╰──────────────────────────────────────────────────────────────────────╯
 
-                         Timing
-╭───────┬───────────┬───────────┬─────────────┬────────╮
-│ Clock │    Target │  Achieved │ Worst slack │ Result │
-├───────┼───────────┼───────────┼─────────────┼────────┤
-│ clk   │ 10.00 MHz │ 20.00 MHz │   +50.00 ns │ PASS   │
-╰───────┴───────────┴───────────┴─────────────┴────────╯
+                             Timing
+╭───────┬───────────┬────────┬───────────┬─────────────┬────────╮
+│ Clock │    Target │ Placed │    Routed │ Worst slack │ Result │
+├───────┼───────────┼────────┼───────────┼─────────────┼────────┤
+│ clk   │ 10.00 MHz │      — │ 20.00 MHz │   +50.00 ns │ PASS   │
+╰───────┴───────────┴────────┴───────────┴─────────────┴────────╯
 
             Resource Utilization
 ╭──────────┬──────┬───────────┬─────────────╮
@@ -288,6 +288,57 @@ class SnapshotTests(unittest.TestCase):
             [clock.result for clock in snapshot.clocks], ["PASS", "FAIL"]
         )
         self.assertEqual(snapshot.timing_status, "FAIL")
+
+    def test_placed_fmax_is_recorded_while_slack_and_gate_use_routed(self):
+        log = (
+            "Info: Max frequency for clock 'core.clock': "
+            "79.22 MHz (PASS at 50.00 MHz)\n"
+            "Info: Routing globals...\n"
+            "Info: Routing complete.\n"
+            "Info: Max frequency for clock 'core.clock': "
+            "193.65 MHz (PASS at 50.00 MHz)\n"
+            "Info: Program finished normally.\n"
+        )
+        snapshot = make_snapshot(log_text=log)
+
+        clock = snapshot.clocks[0]
+        self.assertAlmostEqual(clock.placed_mhz, 79.22)
+        self.assertAlmostEqual(clock.achieved_mhz, 193.6483)
+        self.assertAlmostEqual(clock.slack_ns, 14.835999, places=5)
+        self.assertEqual(snapshot.timing_status, "PASS")
+
+    def test_estimated_post_place_log_prefix_is_parsed(self):
+        log = (
+            "Info: Estimated post-place max frequency for clock "
+            "  'core.clock': 135.12 MHz (PASS at 50.00 MHz)\n"
+            "Info: Routing..\n"
+            "Info: Routing complete.\n"
+            "Info: Program finished normally.\n"
+        )
+        snapshot = make_snapshot(log_text=log)
+
+        self.assertAlmostEqual(snapshot.clocks[0].placed_mhz, 135.12)
+
+    def test_placed_only_clock_with_missing_routed_fmax_is_unknown(self):
+        log = (
+            "Info: Max frequency for clock 'core.clock': "
+            "242.66 MHz (PASS at 50.00 MHz)\n"
+            "Info: Routing..\n"
+            "Info: Routing complete.\n"
+            "Info: No Fmax available; no interior timing paths found.\n"
+            "Info: Program finished normally.\n"
+        )
+        snapshot = make_snapshot({"fmax": {}, "utilization": {}}, log_text=log)
+
+        self.assertEqual(len(snapshot.clocks), 1)
+        clock = snapshot.clocks[0]
+        self.assertEqual(clock.name, "core.clock")
+        self.assertEqual(clock.target_mhz, 50.0)
+        self.assertIsNone(clock.achieved_mhz)
+        self.assertAlmostEqual(clock.placed_mhz, 242.66)
+        self.assertIsNone(clock.slack_ns)
+        self.assertEqual(clock.result, "UNKNOWN")
+        self.assertEqual(snapshot.timing_status, "UNKNOWN")
 
     def test_log_messages_declared_counts_and_status(self):
         snapshot = make_snapshot()
@@ -556,6 +607,26 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code, 1, stderr)
             self.assertIn("FAIL", line_with("Timing status", stdout))
             self.assertIn("error:", stderr)
+
+    def test_placed_fmax_is_rendered_without_failing_passing_routed_gate(self):
+        log = (
+            "Info: Max frequency for clock 'core.clock': "
+            "40.00 MHz (FAIL at 50.00 MHz)\n"
+            "Info: Routing..\n"
+            "Info: Routing complete.\n"
+            "Info: Max frequency for clock 'core.clock': "
+            "193.65 MHz (PASS at 50.00 MHz)\n"
+            "Info: Program finished normally.\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            code, stdout, stderr = self.run_gate_case(
+                directory, report_dict(), log
+            )
+
+            self.assertEqual(code, 0, stderr)
+            self.assertIn("PASS", line_with("Timing status", stdout))
+            self.assertIn("40.00 MHz", stdout)
+            self.assertIn("193.65 MHz", stdout)
 
     def test_pnr_failure_exits_one_after_rendering(self):
         log = "ERROR: broken\n0 warnings, 1 error\n"

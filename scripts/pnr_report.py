@@ -38,9 +38,12 @@ class ClockResult:
     name: str
     target_mhz: float | None
     achieved_mhz: float | None
+    placed_mhz: float | None = None
 
     @property
     def slack_ns(self) -> float | None:
+        # Placed Fmax is shown for visibility (especially with nextpnr-0.11.1
+        # Gowin post-route STA blind spots), while slack & gating use routed.
         if (
             self.target_mhz is None
             or self.achieved_mhz is None
@@ -90,12 +93,19 @@ class CriticalPath:
 
 
 @dataclass(frozen=True)
+class PlacedClock:
+    achieved_mhz: float
+    target_mhz: float | None = None
+
+
+@dataclass(frozen=True)
 class LogSummary:
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     finished_normally: bool = False
     declared_warnings: int = 0
     declared_errors: int = 0
+    placed_clocks: tuple[tuple[str, PlacedClock], ...] = ()
 
     @property
     def warning_count(self) -> int:
@@ -217,16 +227,37 @@ def _parse_path(raw: Mapping[str, Any]) -> CriticalPath:
 TOTALS_RE = re.compile(r"^\s*(\d+)\s+warnings?,\s*(\d+)\s+errors?\s*$")
 WARNING_RE = re.compile(r"^\s*Warning:\s*(.+?)\s*$")
 ERROR_RE = re.compile(r"^\s*ERROR:\s*(.+?)\s*$")
+ROUTING_START_RE = re.compile(r"^\s*Info:\s*Routing\b")
+MAX_FREQ_RE = re.compile(
+    r"^\s*(?:Info|Warning|ERROR):\s*(?:Estimated post-place )?[Mm]ax "
+    r"frequency for clock\s+'([^']+)':\s*([0-9]+(?:\.[0-9]+)?)\s*MHz"
+    r"(?:\s*\((?:PASS|FAIL)\s+at\s+([0-9]+(?:\.[0-9]+)?)\s*MHz\))?\s*$"
+)
+
+
+def _parse_placed_clocks(
+    lines: Sequence[str],
+) -> tuple[tuple[str, PlacedClock], ...]:
+    """Extract pre-route Fmax entries emitted before routing begins."""
+    clocks: dict[str, PlacedClock] = {}
+    for line in lines:
+        if ROUTING_START_RE.match(line):
+            break
+        if match := MAX_FREQ_RE.match(line):
+            target = float(match.group(3)) if match.group(3) else None
+            clocks[match.group(1)] = PlacedClock(float(match.group(2)), target)
+    return tuple(clocks.items())
 
 
 def parse_log(text: str) -> LogSummary:
+    lines = text.splitlines()
     warnings: list[str] = []
     errors: list[str] = []
     declared_warnings = 0
     declared_errors = 0
     finished_normally = False
 
-    for line in text.splitlines():
+    for line in lines:
         if match := TOTALS_RE.match(line):
             declared_warnings = int(match.group(1))
             declared_errors = int(match.group(2))
@@ -243,6 +274,7 @@ def parse_log(text: str) -> LogSummary:
         finished_normally=finished_normally,
         declared_warnings=declared_warnings,
         declared_errors=declared_errors,
+        placed_clocks=_parse_placed_clocks(lines),
     )
 
 
@@ -256,15 +288,39 @@ def build_snapshot(
     log_path: str | None = None,
 ) -> ReportSnapshot:
     """Convert external data into the renderer's immutable input."""
-    clocks = tuple(
-        ClockResult(
-            name=str(name),
-            target_mhz=_number(raw.get("constraint")),
-            achieved_mhz=_number(raw.get("achieved")),
+    log = parse_log(log_text) if log_text is not None else None
+    placed_map = dict(log.placed_clocks) if log else {}
+
+    clocks: list[ClockResult] = []
+    seen_clocks: set[str] = set()
+    for name, raw in _mapping(report.get("fmax")).items():
+        if not isinstance(raw, Mapping):
+            continue
+        clock_name = str(name)
+        seen_clocks.add(clock_name)
+        placed = placed_map.get(clock_name)
+        target = _number(raw.get("constraint"))
+        if target is None and placed is not None:
+            target = placed.target_mhz
+        clocks.append(
+            ClockResult(
+                name=clock_name,
+                target_mhz=target,
+                achieved_mhz=_number(raw.get("achieved")),
+                placed_mhz=placed.achieved_mhz if placed else None,
+            )
         )
-        for name, raw in _mapping(report.get("fmax")).items()
-        if isinstance(raw, Mapping)
-    )
+    for clock_name, placed in placed_map.items():
+        if clock_name not in seen_clocks:
+            clocks.append(
+                ClockResult(
+                    name=clock_name,
+                    target_mhz=placed.target_mhz,
+                    achieved_mhz=None,
+                    placed_mhz=placed.achieved_mhz,
+                )
+            )
+
     resources = tuple(
         ResourceUsage(
             name=str(name),
@@ -278,10 +334,10 @@ def build_snapshot(
         _parse_path(path) for path in _entries(report.get("critical_paths"))
     )
     return ReportSnapshot(
-        clocks=clocks,
+        clocks=tuple(clocks),
         resources=resources,
         critical_paths=paths,
-        log=parse_log(log_text) if log_text is not None else None,
+        log=log,
         board=board,
         device=device,
         report_path=report_path,
@@ -403,13 +459,14 @@ def _render_timing(console: Console, clocks: tuple[ClockResult, ...]) -> None:
 
     table = _table("Timing")
     table.add_column("Clock", no_wrap=True, overflow="ellipsis")
-    for name in ("Target", "Achieved", "Worst slack"):
+    for name in ("Target", "Placed", "Routed", "Worst slack"):
         table.add_column(name, justify="right", no_wrap=True)
     table.add_column("Result", no_wrap=True)
     for clock in clocks:
         table.add_row(
             Text(clock.name),
             _mhz(clock.target_mhz),
+            _mhz(clock.placed_mhz),
             _mhz(clock.achieved_mhz),
             _ns(clock.slack_ns, signed=True),
             _verdict(clock.result),
