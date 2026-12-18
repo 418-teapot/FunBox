@@ -972,3 +972,157 @@ fn immediate_add_of_e8m0_matches_the_exact_reference() -> TestResult {
 
     Ok(())
 }
+
+/// An exact integer model of E4M3FN, independent of the crate.
+struct E4m3fn;
+
+impl E4m3fn {
+    const CANONICAL_NAN: u64 = 0x7f;
+
+    fn decode(bits: u64) -> Option<(bool, u64)> {
+        if bits & 0x7f == Self::CANONICAL_NAN {
+            return None;
+        }
+
+        let negative = bits >> 7 == 1;
+        let exponent = (bits >> 3) & 0xf;
+        let fraction = bits & 0x7;
+
+        Some((
+            negative,
+            if exponent == 0 {
+                fraction
+            } else {
+                (8 + fraction) << (exponent - 1)
+            },
+        ))
+    }
+
+    fn largest() -> u64 {
+        match Self::decode(0x7e) {
+            Some((_, magnitude)) => magnitude,
+            None => unreachable!("0x7e is the largest finite E4M3FN value"),
+        }
+    }
+
+    fn encode(negative: bool, magnitude: u64) -> u64 {
+        let sign = u64::from(negative) << 7;
+
+        if magnitude == 0 {
+            return sign;
+        }
+
+        let field = if magnitude < 8 {
+            0
+        } else {
+            u64::from(magnitude.bit_width()) - 3
+        };
+        let fraction = if field == 0 {
+            magnitude
+        } else {
+            (magnitude >> (field - 1)) - 8
+        };
+
+        sign | (field << 3) | fraction
+    }
+
+    fn add(rounding: RoundingMode, lhs: u64, rhs: u64, sat: bool) -> u64 {
+        let (Some((lhs_negative, lhs)), Some((rhs_negative, rhs))) =
+            (Self::decode(lhs), Self::decode(rhs))
+        else {
+            return Self::CANONICAL_NAN;
+        };
+
+        let (negative, magnitude) = match (lhs_negative, rhs_negative) {
+            (true, true) => (true, lhs + rhs),
+            (false, false) => (false, lhs + rhs),
+            (true, false) | (false, true) => match lhs.cmp(&rhs) {
+                Ordering::Greater => (lhs_negative, lhs - rhs),
+                Ordering::Less => (rhs_negative, rhs - lhs),
+                Ordering::Equal => (rounding == RoundingMode::Rdn, 0),
+            },
+        };
+
+        if magnitude == 0 {
+            return Self::encode(negative, 0);
+        }
+
+        let largest = Self::largest();
+        let leading = magnitude.bit_width();
+        let unit = 1_u64 << leading.saturating_sub(4);
+        let (steps, lost) = (magnitude / unit, magnitude % unit);
+
+        let away_from_zero = lost > 0
+            && match rounding {
+                RoundingMode::Rdn => negative,
+                RoundingMode::Rup => !negative,
+                RoundingMode::Rne => {
+                    lost * 2 > unit || (lost * 2 == unit && steps % 2 == 1)
+                }
+                RoundingMode::Rmm => lost * 2 >= unit,
+                RoundingMode::None | RoundingMode::Rtz => false,
+            };
+        let rounded = (steps + u64::from(away_from_zero)) * unit;
+
+        if rounded > largest {
+            let toward_zero = matches!(
+                (rounding, negative),
+                (RoundingMode::Rtz, _)
+                    | (RoundingMode::Rdn, false)
+                    | (RoundingMode::Rup, true)
+            );
+
+            return if sat || toward_zero {
+                Self::encode(negative, largest)
+            } else {
+                Self::CANONICAL_NAN
+            };
+        }
+
+        Self::encode(negative, rounded)
+    }
+}
+
+#[test]
+fn every_sum_of_e4m3fn_matches_an_exact_reference() {
+    for lhs in 0..(1_u32 << 8) {
+        for rhs in 0..(1_u32 << 8) {
+            for rounding in ROUNDINGS {
+                for sat in [false, true] {
+                    let (lhs, rhs) = (u64::from(lhs), u64::from(rhs));
+
+                    assert_eq!(
+                        float_add(Type::F8e4m3fn, rounding, lhs, rhs, sat),
+                        Ok(E4m3fn::add(rounding, lhs, rhs, sat)),
+                        "f8e4m3fn {lhs:#x} + {rhs:#x} ({rounding:?}, sat {sat})",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn immediate_add_of_e4m3fn_matches_the_exact_reference() -> TestResult {
+    let junk = 0xdead_be00_u32;
+
+    for lhs in 0..(1_u32 << 8) {
+        for rhs in 0..(1_u32 << 8) {
+            let (lhs, rhs) = (u64::from(lhs), u64::from(rhs));
+
+            assert_eq!(
+                rounded_add_imm(
+                    Type::F8e4m3fn,
+                    RoundingMode::Rne,
+                    false,
+                    lhs,
+                    junk | u32::try_from(rhs).unwrap_or(0)
+                )?,
+                E4m3fn::add(RoundingMode::Rne, lhs, rhs, false),
+                "f8e4m3fn {lhs:#x} + {rhs:#x} through immediate add",
+            );
+        }
+    }
+
+    Ok(())
+}

@@ -4,7 +4,7 @@
 //! format width; results zero-extend.
 
 use rustc_apfloat::ieee::{
-    BFloat, Float8E4M3FN, Float8E5M2, Half, IeeeFloat, Semantics, Single,
+    BFloat, Float8E5M2, Half, IeeeFloat, Semantics, Single,
 };
 use rustc_apfloat::{ExpInt, Float, Round, Status, StatusAnd};
 
@@ -44,6 +44,24 @@ impl Semantics for Float4E2M1FN {
     const BITS: usize = 4;
     const EXP_BITS: usize = 2;
     const MAX_EXP: ExpInt = Self::IEEE_MAX_EXP + 1;
+}
+
+/// E4M3FN with a wider internal exponent so `rustc_apfloat` uses its normal
+/// IEEE-754 path rather than `NonfiniteBehavior::NanOnly` (whose overflow
+/// branches in 0.2.3 omit `round.negate_if(self.is_negative())`).
+struct Float8E4M3FN;
+
+impl Semantics for Float8E4M3FN {
+    const BITS: usize = 9;
+    const EXP_BITS: usize = 5;
+    const PRECISION: usize = 4;
+    const MIN_EXP: ExpInt = -6;
+    const MAX_EXP: ExpInt = 8;
+}
+
+impl Float8E4M3FN {
+    const NAN_MAG: u64 = 0x7f;
+    const LARGEST_MAG: u64 = 0x7e;
 }
 
 struct Float8E4M3FNUZ;
@@ -110,6 +128,10 @@ trait Format: Float {
     fn write(self) -> u64 {
         narrow(self.to_bits())
     }
+
+    fn finish(sum: StatusAnd<Self>, _round: Round, sat: bool) -> u64 {
+        finish(sum, sat)
+    }
 }
 
 impl Format for Single {
@@ -132,10 +154,57 @@ impl Format for Float8E5M2 {
     const CANONICAL_NAN: Option<u64> = Some(0x7e);
 }
 
-impl Format for Float8E4M3FN {
+impl Format for IeeeFloat<Float8E4M3FN> {
     const MASK: u64 = 0xff;
     /// The positive canonical NaN output; 0x7f and 0xff both read as NaN.
-    const CANONICAL_NAN: Option<u64> = Some(0x7f);
+    const CANONICAL_NAN: Option<u64> = Some(Float8E4M3FN::NAN_MAG);
+
+    fn read(word: u64) -> Self {
+        let exchange = low_byte(word & Self::MASK);
+
+        if u64::from(exchange & 0x7f) == Float8E4M3FN::NAN_MAG {
+            Self::NAN
+        } else {
+            Self::from_bits(widen(
+                (u64::from(exchange) & 0x80) << 1
+                    | (u64::from(exchange) & 0x7f),
+            ))
+        }
+    }
+
+    fn write(self) -> u64 {
+        let internal = narrow(self.to_bits());
+
+        (internal >> 1) & 0x80 | (internal & 0x7f)
+    }
+
+    fn finish(sum: StatusAnd<Self>, round: Round, sat: bool) -> u64 {
+        let value = sum.value;
+        if value.is_nan() {
+            return Float8E4M3FN::NAN_MAG;
+        }
+
+        let internal = narrow(value.to_bits());
+        let overflow =
+            !value.is_finite() || (internal & 0x7f) == Float8E4M3FN::NAN_MAG;
+        if overflow {
+            let toward_zero = matches!(
+                (round, value.is_negative()),
+                (Round::TowardZero, _)
+                    | (Round::TowardNegative, false)
+                    | (Round::TowardPositive, true)
+            );
+
+            return if sat || toward_zero {
+                (u64::from(value.is_negative()) << 7)
+                    | Float8E4M3FN::LARGEST_MAG
+            } else {
+                Float8E4M3FN::NAN_MAG
+            };
+        }
+
+        value.write()
+    }
 }
 
 impl Format for IeeeFloat<Tf32> {
@@ -297,7 +366,7 @@ pub(super) fn add(
             compute::<IeeeFloat<Float8E5M2FNUZ>>(kind, rounding, lhs, rhs, sat)
         }
         Type::F8e4m3fn => {
-            compute::<Float8E4M3FN>(kind, rounding, lhs, rhs, sat)
+            compute::<IeeeFloat<Float8E4M3FN>>(kind, rounding, lhs, rhs, sat)
         }
         Type::F8e4m3fnuz => {
             compute::<IeeeFloat<Float8E4M3FNUZ>>(kind, rounding, lhs, rhs, sat)
@@ -329,7 +398,7 @@ fn compute<F: Format>(
 
     let sum = F::read(lhs).add_r(F::read(rhs), round);
 
-    Ok(finish(sum, sat))
+    Ok(F::finish(sum, round, sat))
 }
 
 /// Turns a raw sum into the result the ISA specifies.
