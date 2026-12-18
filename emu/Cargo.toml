@@ -6,6 +6,9 @@ rust-version.workspace = true
 description = "Verilator-backed native RTL emulator for the FunBox core"
 publish = false
 
+[lib]
+doctest = false
+
 [[bin]]
 name = "fun-emu"
 path = "src/bin/fun-emu.rs"
@@ -17,6 +20,9 @@ isa = { path = "../isa" }
 iss = { path = "../iss" }
 marlin = { version = "0.21", features = ["verilog"] }
 snafu = "0.8"
+
+[dev-dependencies]
+isa = { path = "../isa", features = ["test-utils"] }
 
 [lints]
 workspace = true

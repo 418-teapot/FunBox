@@ -441,6 +441,70 @@ const fn default_max_cycles(inst_count: usize, delay: usize) -> usize {
         .saturating_add(100)
 }
 
+fn collect_core_sources(
+    core_sv: &Path,
+) -> Result<(Vec<PathBuf>, PathBuf), String> {
+    if !core_sv.is_file() {
+        return Err(format!(
+            "missing {}; run 'make funbox-core' first",
+            core_sv.display()
+        ));
+    }
+
+    let core_dir = core_sv
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+
+    let filelist = core_dir.join("filelist.f");
+    if filelist.is_file() {
+        let content = fs::read_to_string(&filelist).map_err(|error| {
+            format!("cannot read {}: {error}", filelist.display())
+        })?;
+        let mut sources = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.starts_with("//")
+            {
+                continue;
+            }
+            sources.push(core_dir.join(trimmed));
+        }
+        if !sources.is_empty() {
+            return Ok((sources, core_dir));
+        }
+    }
+
+    let entries = fs::read_dir(&core_dir).map_err(|error| {
+        format!("cannot read RTL directory {}: {error}", core_dir.display())
+    })?;
+
+    let mut sources = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| {
+                format!(
+                    "cannot read entry in RTL directory {}: {error}",
+                    core_dir.display()
+                )
+            })?
+            .path();
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| matches!(ext, "sv" | "v"))
+        {
+            sources.push(path);
+        }
+    }
+    sources.sort();
+    Ok((sources, core_dir))
+}
+
 fn simulate_core<F>(
     instructions: &[Instruction],
     mut memory: Memory,
@@ -451,18 +515,13 @@ where
     F: FnMut(usize, usize, RetireObserved) -> Result<(), String>,
 {
     let core_sv = core_sv_path();
-    if !core_sv.is_file() {
-        return Err(format!(
-            "missing {}; run 'make funbox-core' first",
-            core_sv.display()
-        ));
-    }
+    let (sources, core_dir) = collect_core_sources(core_sv)?;
 
     let cache_dir = cache_directory();
-    let runtime = VerilatorRuntime::new(
+    let runtime = VerilatorRuntime::new2(
         &cache_dir,
-        &[core_sv],
-        &[],
+        &sources,
+        &[&core_dir],
         [],
         VerilatorRuntimeOptions::default(),
     )

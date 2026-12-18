@@ -28,3 +28,6 @@ panic = "forbid"
 todo = "forbid"
 unimplemented = "forbid"
 unwrap_used = "forbid"
+
+[profile.dev.build-override]
+opt-level = 3

@@ -46,6 +46,30 @@ private object VerilogEmitter {
     Files.writeString(outPath, sv)
     println(s"Verilog written to $outPath")
   }
+
+  def emitSplit(outDir: Path)(gen: => RawModule): Unit = {
+    Files.createDirectories(outDir)
+    val stream = Files.list(outDir)
+    try {
+      stream.forEach { p =>
+        val name = p.getFileName.toString
+        if (
+          Files.isRegularFile(p) &&
+          (name.endsWith(".sv") || name.endsWith(".v") || name == "filelist.f")
+        ) {
+          Files.delete(p)
+        }
+      }
+    } finally {
+      stream.close()
+    }
+    ChiselStage.emitSystemVerilogFile(
+      gen,
+      args = Array("--target-dir", outDir.toString),
+      firtoolOpts = firtoolOpts :+ "--split-verilog"
+    )
+    println(s"Split Verilog written to $outDir")
+  }
 }
 
 /** CLI entry point emitting `FunBox.sv`. */
@@ -57,11 +81,11 @@ object FunBoxMain {
   }
 }
 
-/** CLI entry point emitting standalone `Core.sv`. */
+/** CLI entry point emitting split `Core.sv` and submodule files. */
 object CoreMain {
   def main(args: Array[String]): Unit = {
     require(args.length == 1, "Usage: CoreMain <output-directory>")
     val outDir = Paths.get(args(0))
-    VerilogEmitter.emit(outDir, "Core.sv")(new Core)
+    VerilogEmitter.emitSplit(outDir)(new Core)
   }
 }
