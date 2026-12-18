@@ -1,0 +1,166 @@
+# 浮点运算单元设计说明
+
+## 适用范围
+
+本文说明 FunBox 处理器当前实现的浮点运算单元（`Fpu`）的规格、接口、流水线结构、算术语义与核心集成方式。
+
+本文仅描述当前 RTL 代码的实际行为，不包含未来扩展计划。
+
+## 术语
+
+| 术语 | 含义 |
+|---|---|
+| 流水线级 | 由寄存器边界分隔的单个时钟周期阶段 |
+| 内部格式 | 解包后用于统一运算的 `FpInternal` 数据结构 |
+| 偏置指数 | 直接来自浮点编码、未减去格式偏置值（`bias`）的无符号指数 |
+| 定锚窗口 | 乘积比特位置固定的 76 位对齐窗口 |
+| 前导零预测器（LZA） | 与有效加减法并行执行、估计结果前导零数量且最多偏差 1 位的电路 |
+| 进位保存加法器（CSA） | 将三个输入压缩为和向量与进位向量、不传播进位的加法器 |
+| 独热码 | 仅有单个比特为 1、其余比特为 0 的格式编码（`fmtOH`） |
+| 标准 NaN | 每种浮点格式唯一规定的正静默 NaN 编码 |
+
+## 支持范围与格式规格
+
+### 支持操作
+
+`Fpu` 当前支持浮点加法操作（`FpOp.Add`），对应寄存器加法指令（`ADD`）与立即数加法指令（`ADDI`）。单元使用统一乘加核心执行 `A * (+1.0) + C`。
+
+### 支持格式
+
+浮点单元通过静态格式表（`FpFormatTable`）支持以下 5 种 IEEE-754 浮点格式：
+
+| 格式 | 类型编码 | `fmtOH` 位 | 有效位宽 | 指数位 | 尾数位 | 偏置值 | 低位偏移 | 标准 NaN | 最大有限值 | 无穷大幅值 |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|
+| `F32` | 8 | bit 0 | 32 | 8 | 23 | 127 | 0 | `0x7fc00000` | `0x7f7fffff` | `0x7f800000` |
+| `Tf32` | 9 | bit 1 | 19 | 8 | 10 | 127 | 13 | `0x7fc00000` | `0x7f7fe000` | `0x7f800000` |
+| `F16` | 10 | bit 2 | 16 | 5 | 10 | 15 | 0 | `0x7e00` | `0x7bff` | `0x7c00` |
+| `Bf16` | 11 | bit 3 | 16 | 8 | 7 | 127 | 0 | `0x7fc0` | `0x7f7f` | `0x7f80` |
+| `F8e5m2` | 13 | bit 4 | 8 | 5 | 2 | 15 | 0 | `0x7e` | `0x7b` | `0x7c` |
+
+### 支持舍入模式
+
+| 模式 | 编码 | 行为 |
+|---|---:|---|
+| `Rne` | 1 | 向最近偶数舍入 |
+| `Rtz` | 2 | 向零舍入 |
+| `Rdn` | 3 | 向负无穷舍入 |
+| `Rup` | 4 | 向正无穷舍入 |
+| `Rmm` | 5 | 向最近值舍入，中点远离零 |
+
+译码器将未在格式表中列出的浮点类型，以及超出 `1..5` 范围的舍入编码均标记为无效指令（`FuncType.None`，`wbEn = false`）。
+
+## 顶层接口与时序
+
+`Fpu` 提供 `Decoupled` 请求接口与 `Valid` 响应接口：
+
+| 端口 | 方向 | 位宽 | 说明 |
+|---|---|---|---|
+| `req.valid` | 输入 | 1 | 请求有效信号 |
+| `req.ready` | 输出 | 1 | 恒为高电平，单元支持每周期接收 1 笔请求 |
+| `req.bits.fpOp` | 输入 | `FpOp` | 浮点操作枚举，当前仅定义 `FpOp.Add` |
+| `req.bits.fmtOH` | 输入 | 5 | 译码级预生成的独热格式掩码 |
+| `req.bits.rounding` | 输入 | 3 | 舍入模式编码（`1..5`） |
+| `req.bits.sat` | 输入 | 1 | 有限值溢出饱和使能 |
+| `req.bits.rs1Data` | 输入 | 64 | 第一源操作数 |
+| `req.bits.rs2Data` | 输入 | 64 | 第二源操作数（立即数指令已在核心侧完成零扩展） |
+| `resp.valid` | 输出 | 1 | 响应有效信号，在 `req` 握手后第 3 个时钟周期拉高 |
+| `resp.bits` | 输出 | 64 | 高位零扩展的 64 位浮点结果 |
+
+`Fpu` 包含 4 个组合流水线级与 3 级内部流水线寄存器（`s1Reg`、`s2Reg`、`s3Reg`），满吞吐量为每周期 1 条指令。
+
+## 流水线结构
+
+```mermaid
+flowchart LR
+  IN["req (rs1Data, rs2Data, fmtOH)"] --> UP["FpUnpack x2 + 常量 +1.0"]
+  UP --> S1["第一流水线级: FpFmaAlign"]
+  S1 --> R1["s1Reg"]
+  R1 --> S2["第二流水线级: FpFmaAddLza"]
+  S2 --> R2["s2Reg"]
+  R2 --> S3["第三流水线级: FpFmaNorm"]
+  S3 --> R3["s3Reg"]
+  R3 --> S4["第四流水线级: FpRoundPack"]
+  S4 --> OUT["resp (64-bit)"]
+```
+
+### 内部数据表示（`FpInternal`）
+
+解包器将输入操作数转换为统一的 `FpInternal` 结构，传入 `FpFma` 核心：
+
+| 字段 | 位宽 | 说明 |
+|---|---|---|
+| `sign` | 1 | 符号位 |
+| `rawExp` | 8 | 原始偏置指数（不加次正规偏移） |
+| `expZero` | 1 | 原始指数全为 0 的标志 |
+| `sig` | 24 | 左对齐尾数；`sig(23) = !expZero`，`sig(22:0)` 为尾数字段高位对齐结果 |
+| `isZero` | 1 | 真零标志（`expZero && fracZero`） |
+| `isInf` | 1 | 无穷大标志（`expAllOnes && fracZero`） |
+| `isNaN` | 1 | NaN 标志（`expAllOnes && !fracZero`） |
+
+次正规数保持 `rawExp = 0`、`expZero = true` 与 `sig(23) = 0`。解包器不执行前导零计数与左移规格化。
+
+### 第一流水线级：`FpUnpack` 与 `FpFmaAlign`
+
+1. **双路解包（`FpUnpack`）**：模块使用 `fmtOH` 驱动独热多路选择器，从 64 位输入提取符号、偏置指数与 23 位左对齐尾数，同时生成零指数、全 1 指数与零尾数标志。模块忽略有效位之外的比特（含 `Tf32` 低 13 位）。
+2. **常量乘数**：`Fpu` 按 `fmtOH` 构造常量 `+1.0`（`rawExp = bias`、`expZero = false`、`sig = 1 << 23`）作为 `FpFma` 的乘数 `b`。
+3. **特殊值仲裁**：`FpFmaAlign` 计算乘积符号与零标志，仲裁 `resIsNaN`、`resIsInf`、`infSign`、`bothZero` 与 `zeroSign`。
+4. **乘法与偏置指数压缩**：模块计算 24×24 乘积 `prod48`，并使用 3:2 与 4:2 CSA 并行压缩乘积顶指数 `pTopRaw` 与指数差 `rawDiff`。模块将 `a.expZero`、`b.expZero` 与 `!c.expZero` 注入 CSA 低位进位槽及最终加法器的最低进位输入。
+5. **76 位定锚对齐**：模块将 `prod48` 固定放置在 76 位窗口的 `[49:2]`。模块使用 7 级 76 位桶形右移器按 `rawDiff(6:0)` 右移 `c.sig` 并收集粘滞位，随后拼装 77 位 `pExt` 与 `cExt`，连同顶指数 `topExp` 和控制标志写入 `s1Reg`。
+
+### 第二流水线级：`FpFmaAddLza`
+
+1. **77 位有效加减法**：模块将 `pExt + cExt` 与 `pExt - cExt` 合并为单条 78 位加减法进位链，并并行计算 77 位 `cExt - pExt`。模块根据 `effSub` 与借位标志 `cGreater` 选出 77 位无符号幅值 `mag77` 与结果符号 `resSign`。
+2. **并行抵消判零**：模块复用逐位相等向量 `eVec = ~(pExt ^ cExt)` 并行判定有效减法精确归零（`cancelledZero`）。
+3. **单树前导零预测**：模块在 `(pExt, cExt)` 上计算双向 3 位窗口有效减法掩码 `fSub`，并将 `pExt | cExt` 预左移 1 位同时保留最高位以构成有效加法掩码。模块按 `effSub` 选择掩码后送入单棵 128 位对数前导零计数树，输出 `rawLzaShift`。
+4. **钳位左移量**：模块将 `rawLzaShift` 钳位在 `topExp - minRawExp`（当前 `minRawExp = 1`）以内，生成 `clampedShift` 与允许 1 位修正标志 `canCorr`，写入 `s2Reg`。
+
+### 第三流水线级：`FpFmaNorm`
+
+1. **桶形左移规格化**：模块使用 7 级 77 位桶形左移器按 `lzaShift` 左移 `mag77`，得到 `preNorm77`。
+2. **并行候选指数计算**：模块与左移器并行计算两个偏置指数候选值：`expNoCorr = topExp - lzaShift` 与 `expWithCorr = topExp - lzaShift - 1`。
+3. **1 位误差修正与粘滞位提取**：当 `!preNorm77(76) && canCorr` 为真时，模块置位 `needCorr`。模块用 `needCorr` 选出 `resExp`，仅对高 26 位执行 1 位移位选择，并提前归约 `preNorm77(49:0)` 生成 27 位 `extSig`（高 24 位有效尾数加 3 位 `G/R/S`），写入 `s3Reg`。
+
+### 第四流水线级：`FpRoundPack`
+
+1. **零右移次正规识别**：第三流水线级已将结果指数钳位至 `minRawExp`。本级不包含次正规右移器，直接通过 `!extSig(26)` 识别次正规数。
+2. **并行舍入与进位判定**：模块按 `fmtOH` 提取目标格式的 `lsb`、`guard`、`sticky`、`fracAllOnes` 与 `step25`，根据 `rounding` 计算 `roundUp`。模块直接计算 `preRoundSig(26:3) + step25`，同时由 `fracAllOnes` 与 `roundUp` 并行判定正规数进位（`normCarry`）与次正规数升级（`subUpgraded`）。
+3. **溢出判定与 32 位打包**：模块利用偏置指数直接比较 `maxRawExp` 判定溢出。模块在 32 位宽度内按优先级选择标准 NaN、无穷大、最大有限值、带符号零或有限值编码，并在输出端口执行一次 64 位零扩展。
+
+## 算术与特殊值语义
+
+- **NaN**：任意输入为 NaN，或发生 `0 × Inf`、`(+Inf) + (-Inf)` 无效运算时，输出该格式的标准 NaN。
+- **无穷大**：非无效运算的真无穷大结果保持原符号输出，不受 `sat` 标志影响。
+- **零符号**：两零相加同号保留原符号；异号仅在 `Rdn` 模式下输出 `-0`，其余模式输出 `+0`。有效减法精确抵消归零时，同样仅在 `Rdn` 模式下输出 `-0`。
+- **次正规数**：完整保留次正规输入与输出，不执行归零截断。
+- **有限值溢出**：当 `sat = true`，或舍入方向朝零截断（`Rtz`、正溢出的 `Rdn`、负溢出的 `Rup`）时，输出带符号最大有限值（`maxFinite`）；其余情况输出带符号无穷大（`infMag`）。
+- **位宽规则**：输入忽略格式有效位以外的高位以及 `Tf32` 低 13 位；结果在 64 位输出中高位零扩展，`Tf32` 低 13 位恒为 0。
+
+## 核心集成与执行时序
+
+浮点单元集成在非流水线状态机核心（`Core`）中：
+
+```mermaid
+flowchart LR
+  F["sFetch (1)"] --> D["sDecodeRead (1): 译码 fpFmtOH"]
+  D --> R["sRegRead (1): 读寄存器 / 零扩展 imm"]
+  R --> E["sExecute (1): 发起 Fpu 请求"]
+  E --> W["sFpWait (3): 等待 resp.valid"]
+  W --> T["sRetire (1): 写回与更新 PC"]
+```
+
+- **`sDecodeRead` 状态**：`Decoder` 将 5 位 `opType` 预译码为 5 位 `fpFmtOH`，并校验舍入模式编码，结果锁存至 `decReg`。
+- **`sRegRead` 状态**：`Core` 读取 `rs1` 与 `rs2`。当指令为浮点立即数加法（`decReg.func == Fpu && decReg.useImm`）时，`Core` 将 32 位立即数零扩展为 64 位并写入 `rs2DataReg`。
+- **`sExecute` 与 `sFpWait` 状态**：`Core` 在 `sExecute` 周期向 `Fpu` 发起请求并转入 `sFpWait`。3 个周期后 `resp.valid` 拉高，`Core` 锁存写回数据并转入 `sRetire`。
+- **指令延迟**：在单周期指令存储响应条件下，每条浮点指令的总执行时间为 8 个时钟周期。
+
+## 模块清单
+
+| 文件 | 模块 / 对象 | 职责 |
+|---|---|---|
+| `funbox/src/core/fpu/FpFormat.scala` | `FpOp`、`FpInternal`、`FpFormatTable` | 定义操作枚举、内部数据格式、格式参数表与独热编码工具 |
+| `funbox/src/core/fpu/FpUnpack.scala` | `FpUnpack` | 将 64 位输入解包为 `FpInternal` |
+| `funbox/src/core/fpu/FpFma.scala` | `FpFmaAlign`、`FpFmaAddLza`、`FpFmaNorm`、`FpFma` | 实现 3 级流水线统一乘加核心（第一至第三流水线级） |
+| `funbox/src/core/fpu/FpRoundPack.scala` | `FpRoundPack` | 实现舍入、溢出/饱和处理与 64 位零扩展打包（第四流水线级） |
+| `funbox/src/core/fpu/Fpu.scala` | `FpuReq`、`FpuIO`、`Fpu` | 封装 4 级全流水浮点执行单元顶层接口 |
+| `funbox/src/core/Decoder.scala` | `Decoder` | 译码浮点指令、预生成 `fpFmtOH` 并过滤非法舍入与未支持格式 |
+| `funbox/src/core/Core.scala` | `Core` | 管理立即数零扩展、请求发起与 `sFpWait` 状态机等待 |
