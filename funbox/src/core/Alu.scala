@@ -5,7 +5,7 @@ import chisel3.util._
 import funbox.isa._
 
 /** Combinational integer ALU inputs and 64-bit result. */
-class IntAluIO extends Bundle {
+class AluIO extends Bundle {
   val opType = Input(UInt(Format.RR.Type.width.W))
   val sat = Input(Bool())
   val isAddi = Input(Bool())
@@ -20,8 +20,8 @@ class IntAluIO extends Bundle {
   * `opType(0)` selects signedness and `opType(2, 1)` selects lane width (`0..3`
   * -> `64..8`), matching `iss` semantics.
   */
-class IntAlu extends Module {
-  val io = IO(new IntAluIO)
+class Alu extends Module {
+  val io = IO(new AluIO)
 
   private val signed = io.opType(0)
   private val widthSel = io.opType(2, 1)

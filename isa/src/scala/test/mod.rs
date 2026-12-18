@@ -30,6 +30,7 @@ fn renders_all_isa_objects_and_fields() -> Result<(), String> {
         "val S8 = 7",
         "val Bool = 31",
         "def isInt(opType: UInt): Bool = opType <= S8.U(5.W)",
+        "def isFloat(opType: UInt): Bool = opType >= F32.U(5.W) && opType <= F4e2m1fn.U(5.W)",
         "object RoundingMode {",
         "val Rmm = 5",
         "object AddressSpace {",

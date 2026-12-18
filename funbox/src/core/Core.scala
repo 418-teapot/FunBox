@@ -2,6 +2,7 @@ package funbox.core
 
 import chisel3._
 import chisel3.util._
+import funbox.core.fpu._
 import funbox.isa._
 
 /** Top-level core memory ports and single-cycle retire trace. */
@@ -11,15 +12,15 @@ class CoreIO extends Bundle {
   val retire = Output(new RetireTrace)
 }
 
-/** Non-pipelined 7-state FSM (`sFetch -> sDecodeRead -> sRegRead -> sExecute ->
-  * [sMemReq -> sMemWait] -> sRetire`).
+/** Non-pipelined FSM (`sFetch -> sDecodeRead -> sRegRead -> sExecute ->
+  * [sFpWait | sMemReq -> sMemWait] -> sRetire`).
   */
 class Core extends Module {
   val io = IO(new CoreIO)
 
   private object State extends ChiselEnum {
-    val sFetch, sDecodeRead, sRegRead, sExecute, sMemReq, sMemWait, sRetire =
-      Value
+    val sFetch, sDecodeRead, sRegRead, sExecute, sFpWait, sMemReq, sMemWait,
+        sRetire = Value
   }
 
   private val state = RegInit(State.sFetch)
@@ -37,7 +38,8 @@ class Core extends Module {
 
   private val decoder = Module(new Decoder)
   private val regFile = Module(new RegFile)
-  private val intAlu = Module(new IntAlu)
+  private val alu = Module(new Alu)
+  private val fpu = Module(new Fpu)
   private val lsu = Module(new Lsu)
 
   // Decode and synchronous RegFile read overlap in `sDecodeRead`.
@@ -54,12 +56,20 @@ class Core extends Module {
   regFile.io.predWaddr := 0.U
   regFile.io.predWdata := false.B
 
-  intAlu.io.opType := decReg.opType
-  intAlu.io.sat := decReg.sat
-  intAlu.io.isAddi := decReg.useImm
-  intAlu.io.rs1Data := rs1DataReg
-  intAlu.io.rs2Data := rs2DataReg
-  intAlu.io.imm := decReg.imm
+  alu.io.opType := decReg.opType
+  alu.io.sat := decReg.sat
+  alu.io.isAddi := decReg.useImm
+  alu.io.rs1Data := rs1DataReg
+  alu.io.rs2Data := rs2DataReg
+  alu.io.imm := decReg.imm
+
+  fpu.io.req.valid := (state === State.sExecute) && (decReg.func === FuncType.Fpu)
+  fpu.io.req.bits.fpOp := decReg.fpOp
+  fpu.io.req.bits.fmtOH := decReg.fpFmtOH
+  fpu.io.req.bits.rounding := decReg.rounding
+  fpu.io.req.bits.sat := decReg.sat
+  fpu.io.req.bits.rs1Data := rs1DataReg
+  fpu.io.req.bits.rs2Data := rs2DataReg
 
   lsu.io.baseData := rs1DataReg
   lsu.io.rs2Data := rs2DataReg
@@ -110,7 +120,11 @@ class Core extends Module {
     }
     is(State.sRegRead) {
       rs1DataReg := regFile.io.rdata1
-      rs2DataReg := regFile.io.rdata2
+      rs2DataReg := Mux(
+        (decReg.func === FuncType.Fpu) && decReg.useImm,
+        Cat(0.U(32.W), decReg.imm),
+        regFile.io.rdata2
+      )
       state := State.sExecute
     }
     is(State.sExecute) {
@@ -119,10 +133,22 @@ class Core extends Module {
         memAddrReg := lsu.io.effAddr
         memValueReg := lsu.io.storeData
         state := State.sMemReq
+      }.elsewhen(decReg.func === FuncType.Fpu) {
+        memValidReg := false.B
+        when(fpu.io.req.fire) {
+          state := State.sFpWait
+        }
       }.otherwise {
         memValidReg := false.B
-        wbValidReg := (decReg.func === FuncType.IntAlu) && decReg.wbEn
-        wbDataReg := Mux(decReg.func === FuncType.IntAlu, intAlu.io.result, 0.U)
+        wbValidReg := (decReg.func === FuncType.Alu) && decReg.wbEn
+        wbDataReg := Mux(decReg.func === FuncType.Alu, alu.io.result, 0.U)
+        state := State.sRetire
+      }
+    }
+    is(State.sFpWait) {
+      when(fpu.io.resp.valid) {
+        wbValidReg := decReg.wbEn
+        wbDataReg := fpu.io.resp.bits
         state := State.sRetire
       }
     }

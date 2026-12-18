@@ -46,7 +46,7 @@ class CoreSpec extends AnyFlatSpec {
     val retired = scala.collection.mutable.ArrayBuffer.empty[ExpectedRetire]
     var cycles = 0
     val maxCycles =
-      program.length * (7 + reqReadyDelay + respDelay + dmemReadyDelay + dmemRespDelay) + 90
+      program.length * (8 + reqReadyDelay + respDelay + dmemReadyDelay + dmemRespDelay) + 90
 
     while (retired.length < program.length && cycles < maxCycles) {
       val reqValid = dut.io.imem.req.valid.peek().litToBoolean
@@ -526,6 +526,234 @@ class CoreSpec extends AnyFlatSpec {
       dut.io.retire.valid.expect(false.B)
       dut.io.imem.req.valid.expect(true.B)
       dut.io.imem.req.bits.addr.expect(8.U)
+    }
+  }
+
+  it should "take 8 cycles for Fpu instructions (sFetch -> sDecodeRead -> sRegRead -> sExecute -> sFpWait[3] -> sRetire)" in {
+    val program = Seq(
+      Encoding.encodeAddi(
+        OperandType.F32,
+        rounding = RoundingMode.Rne,
+        rd = 1,
+        rs1 = 0,
+        imm = 0x3f800000L
+      )
+    )
+
+    simulate(new Core) { dut =>
+      dut.io.imem.req.ready.poke(true.B)
+      dut.io.imem.resp.valid.poke(false.B)
+      dut.io.imem.resp.bits.poke(0.U)
+      dut.io.dmem.req.ready.poke(true.B)
+      dut.io.dmem.resp.valid.poke(false.B)
+      dut.io.dmem.resp.bits.rdata.poke(0.U)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+
+      for (_ <- 0 until 63) {
+        dut.io.imem.req.valid.expect(false.B)
+        dut.io.retire.valid.expect(false.B)
+        dut.clock.step()
+      }
+
+      // Cycle 0: sFetch
+      dut.io.imem.req.valid.expect(true.B)
+      dut.io.imem.req.bits.addr.expect(0.U)
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 1: sDecodeRead
+      dut.io.imem.resp.valid.poke(true.B)
+      dut.io.imem.resp.bits.poke(program(0).U(64.W))
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.imem.resp.valid.poke(false.B)
+
+      // Cycle 2: sRegRead
+      dut.io.retire.valid.expect(false.B)
+      dut.io.dmem.req.valid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 3: sExecute (fires Fpu request)
+      dut.io.retire.valid.expect(false.B)
+      dut.io.dmem.req.valid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 4: sFpWait cycle 1
+      dut.io.retire.valid.expect(false.B)
+      dut.io.imem.req.valid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 5: sFpWait cycle 2
+      dut.io.retire.valid.expect(false.B)
+      dut.io.imem.req.valid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 6: sFpWait cycle 3
+      dut.io.retire.valid.expect(false.B)
+      dut.io.imem.req.valid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 7: sRetire
+      dut.io.retire.valid.expect(true.B)
+      dut.io.retire.pc.expect(0.U)
+      dut.io.retire.wbValid.expect(true.B)
+      dut.io.retire.wbAddr.expect(1.U)
+      dut.io.retire.wbData.expect("h3f800000".U)
+      dut.io.retire.memValid.expect(false.B)
+      dut.clock.step()
+
+      // Cycle 8: back to sFetch
+      dut.io.retire.valid.expect(false.B)
+      dut.io.imem.req.valid.expect(true.B)
+      dut.io.imem.req.bits.addr.expect(8.U)
+    }
+  }
+
+  it should "execute floating-point add and addi across formats, r0, and ignore invalid FP encodings" in {
+    val program = Seq(
+      Encoding.encodeAddi(
+        OperandType.F32,
+        rounding = RoundingMode.Rne,
+        rd = 1,
+        rs1 = 0,
+        imm = 0x3f800000L
+      ),
+      Encoding.encodeAddi(
+        OperandType.F32,
+        rounding = RoundingMode.Rne,
+        rd = 2,
+        rs1 = 0,
+        imm = 0x33800000L
+      ),
+      Encoding.encodeAdd(
+        OperandType.F32,
+        rounding = RoundingMode.Rup,
+        rd = 3,
+        rs1 = 1,
+        rs2 = 2
+      ),
+      Encoding.encodeAddi(
+        OperandType.Tf32,
+        rounding = RoundingMode.Rne,
+        rd = 4,
+        rs1 = 1,
+        imm = 0x3fc01fffL
+      ),
+      Encoding.encodeAddi(
+        OperandType.F16,
+        rounding = RoundingMode.Rne,
+        rd = 5,
+        rs1 = 0,
+        imm = 0x7bffL
+      ),
+      Encoding.encodeAdd(
+        OperandType.F16,
+        rounding = RoundingMode.Rne,
+        sat = true,
+        rd = 6,
+        rs1 = 5,
+        rs2 = 5
+      ),
+      Encoding.encodeAddi(
+        OperandType.Bf16,
+        rounding = RoundingMode.Rne,
+        rd = 7,
+        rs1 = 0,
+        imm = 0x3f80L
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e5m2,
+        rounding = RoundingMode.Rne,
+        rd = 8,
+        rs1 = 0,
+        imm = 0x3cL
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e5m2,
+        rounding = RoundingMode.Rdn,
+        rd = 8,
+        rs1 = 8,
+        imm = 0xbcL
+      ),
+      Encoding.encodeAdd(
+        OperandType.F32,
+        rounding = RoundingMode.Rne,
+        rd = 0,
+        rs1 = 1,
+        rs2 = 1
+      ),
+      Encoding.encodeAdd(
+        OperandType.F32,
+        rounding = RoundingMode.None,
+        rd = 1,
+        rs1 = 1,
+        rs2 = 1
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e4m3fn,
+        rounding = RoundingMode.Rne,
+        rd = 1,
+        rs1 = 1,
+        imm = 0x38L
+      ),
+      Encoding.encodeAdd(
+        OperandType.F32,
+        rounding = RoundingMode.Rne,
+        rd = 9,
+        rs1 = 1,
+        rs2 = 0
+      )
+    )
+
+    val expected = Seq(
+      ExpectedRetire(0L, program(0), wbValid = true, 1, BigInt("3f800000", 16)),
+      ExpectedRetire(8L, program(1), wbValid = true, 2, BigInt("33800000", 16)),
+      ExpectedRetire(
+        16L,
+        program(2),
+        wbValid = true,
+        3,
+        BigInt("3f800001", 16)
+      ),
+      ExpectedRetire(
+        24L,
+        program(3),
+        wbValid = true,
+        4,
+        BigInt("40200000", 16)
+      ),
+      ExpectedRetire(32L, program(4), wbValid = true, 5, BigInt("7bff", 16)),
+      ExpectedRetire(40L, program(5), wbValid = true, 6, BigInt("7bff", 16)),
+      ExpectedRetire(48L, program(6), wbValid = true, 7, BigInt("3f80", 16)),
+      ExpectedRetire(56L, program(7), wbValid = true, 8, BigInt("3c", 16)),
+      ExpectedRetire(64L, program(8), wbValid = true, 8, BigInt("80", 16)),
+      ExpectedRetire(72L, program(9), wbValid = false, 0, BigInt(0)),
+      ExpectedRetire(80L, program(10), wbValid = false, 1, BigInt(0)),
+      ExpectedRetire(88L, program(11), wbValid = false, 1, BigInt(0)),
+      ExpectedRetire(
+        96L,
+        program(12),
+        wbValid = true,
+        9,
+        BigInt("3f800000", 16)
+      )
+    )
+
+    simulate(new Core) { dut =>
+      val (actual, _) = runProgram(dut, program)
+      assert(actual.length == expected.length)
+      actual.zip(expected).foreach { case (a, e) =>
+        assert(a.pc == e.pc)
+        assert(a.word == e.word)
+        assert(a.wbValid == e.wbValid)
+        assert(!a.memValid)
+        if (e.wbValid) {
+          assert(a.wbAddr == e.wbAddr)
+          assert(a.wbData == e.wbData)
+        }
+      }
     }
   }
 }

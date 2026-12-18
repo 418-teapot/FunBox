@@ -2,6 +2,7 @@ package funbox.core
 
 import chisel3._
 import chisel3.simulator.EphemeralSimulator._
+import funbox.core.fpu._
 import funbox.isa._
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -37,7 +38,7 @@ class DecoderSpec extends AnyFlatSpec {
     simulate(new Decoder) { dut =>
       dut.io.word.poke(addGolden.U(64.W))
       dut.clock.step()
-      dut.io.out.func.expect(FuncType.IntAlu)
+      dut.io.out.func.expect(FuncType.Alu)
       dut.io.out.opType.expect(OperandType.S32.U)
       dut.io.out.sat.expect(true.B)
       dut.io.out.useImm.expect(false.B)
@@ -54,7 +55,7 @@ class DecoderSpec extends AnyFlatSpec {
       )
       dut.io.word.poke(addR0.U(64.W))
       dut.clock.step()
-      dut.io.out.func.expect(FuncType.IntAlu)
+      dut.io.out.func.expect(FuncType.Alu)
       dut.io.out.rd.expect(0.U)
       dut.io.out.useImm.expect(false.B)
       dut.io.out.wbEn.expect(false.B)
@@ -65,7 +66,7 @@ class DecoderSpec extends AnyFlatSpec {
     simulate(new Decoder) { dut =>
       dut.io.word.poke(addiGolden.U(64.W))
       dut.clock.step()
-      dut.io.out.func.expect(FuncType.IntAlu)
+      dut.io.out.func.expect(FuncType.Alu)
       dut.io.out.opType.expect(OperandType.U64.U)
       dut.io.out.sat.expect(false.B)
       dut.io.out.useImm.expect(true.B)
@@ -76,28 +77,157 @@ class DecoderSpec extends AnyFlatSpec {
     }
   }
 
-  it should "decode non-IntAlu and unknown opcodes as FuncType.None with wbEn = false" in {
+  it should "decode 5 IEEE float ADD and ADDI with valid rounding into FuncType.Fpu and mask wbEn when rd == 0" in {
+    val ieeeFloats = Seq(
+      OperandType.F32,
+      OperandType.Tf32,
+      OperandType.F16,
+      OperandType.Bf16,
+      OperandType.F8e5m2
+    )
+    val validRoundings = Seq(
+      RoundingMode.Rne,
+      RoundingMode.Rtz,
+      RoundingMode.Rdn,
+      RoundingMode.Rup,
+      RoundingMode.Rmm
+    )
+
     simulate(new Decoder) { dut =>
-      val fpAdd = Encoding.encodeAdd(
+      for {
+        opType <- ieeeFloats
+        rnd <- validRoundings
+      } {
+        val addWord = Encoding.encodeAdd(
+          opType = opType,
+          rounding = rnd,
+          sat = true,
+          rd = 5,
+          rs1 = 12,
+          rs2 = 29
+        )
+        dut.io.word.poke(addWord.U(64.W))
+        dut.clock.step()
+        dut.io.out.func.expect(FuncType.Fpu)
+        dut.io.out.fpOp.expect(FpOp.Add)
+        dut.io.out.fpFmtOH.expect(FpFormatTable.fmtOHLit(opType).U)
+        dut.io.out.opType.expect(opType.U)
+        dut.io.out.rounding.expect(rnd.U)
+        dut.io.out.sat.expect(true.B)
+        dut.io.out.useImm.expect(false.B)
+        dut.io.out.rd.expect(5.U)
+        dut.io.out.rs1.expect(12.U)
+        dut.io.out.rs2.expect(29.U)
+        dut.io.out.wbEn.expect(true.B)
+
+        val addiWord = Encoding.encodeAddi(
+          opType = opType,
+          rounding = rnd,
+          sat = false,
+          rd = 7,
+          rs1 = 3,
+          imm = 0x3f800000L
+        )
+        dut.io.word.poke(addiWord.U(64.W))
+        dut.clock.step()
+        dut.io.out.func.expect(FuncType.Fpu)
+        dut.io.out.fpOp.expect(FpOp.Add)
+        dut.io.out.fpFmtOH.expect(FpFormatTable.fmtOHLit(opType).U)
+        dut.io.out.opType.expect(opType.U)
+        dut.io.out.rounding.expect(rnd.U)
+        dut.io.out.sat.expect(false.B)
+        dut.io.out.useImm.expect(true.B)
+        dut.io.out.rd.expect(7.U)
+        dut.io.out.rs1.expect(3.U)
+        dut.io.out.imm.expect("h3f800000".U)
+        dut.io.out.wbEn.expect(true.B)
+      }
+
+      val fpAddR0 = Encoding.encodeAdd(
         opType = OperandType.F32,
         rounding = RoundingMode.Rne,
-        rd = 1,
-        rs1 = 2,
-        rs2 = 3
+        rd = 0,
+        rs1 = 1,
+        rs2 = 2
       )
+      dut.io.word.poke(fpAddR0.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Fpu)
+      dut.io.out.rd.expect(0.U)
+      dut.io.out.wbEn.expect(false.B)
+    }
+  }
+
+  it should "downgrade invalid rounding, unimplemented floats, Bool, and unknown opcodes to FuncType.None with wbEn = false" in {
+    val ieeeFloats = Seq(
+      OperandType.F32,
+      OperandType.Tf32,
+      OperandType.F16,
+      OperandType.Bf16,
+      OperandType.F8e5m2
+    )
+    val invalidRoundings = Seq(RoundingMode.None, 6, 7)
+    val unimplFloats = Seq(
+      OperandType.F8e8m0fnu,
+      OperandType.F8e5m2fnuz,
+      OperandType.F8e4m3fn,
+      OperandType.F8e4m3fnuz,
+      OperandType.F6e3m2fn,
+      OperandType.F6e2m3fn,
+      OperandType.F4e2m1fn
+    )
+
+    simulate(new Decoder) { dut =>
+      val invalidRoundingWords = for {
+        opType <- ieeeFloats
+        rnd <- invalidRoundings
+        word <- Seq(
+          Encoding.encodeAdd(
+            opType = opType,
+            rounding = rnd,
+            rd = 1,
+            rs1 = 2,
+            rs2 = 3
+          ),
+          Encoding.encodeAddi(
+            opType = opType,
+            rounding = rnd,
+            rd = 1,
+            rs1 = 2,
+            imm = 0x3f800000L
+          )
+        )
+      } yield word
+
+      val unimplFloatWords = unimplFloats.flatMap { opType =>
+        Seq(
+          Encoding.encodeAdd(
+            opType = opType,
+            rounding = RoundingMode.Rne,
+            rd = 1,
+            rs1 = 2,
+            rs2 = 3
+          ),
+          Encoding.encodeAddi(
+            opType = opType,
+            rounding = RoundingMode.Rne,
+            rd = 1,
+            rs1 = 2,
+            imm = 1L
+          )
+        )
+      }
+
       val boolAddi = Encoding.encodeAddi(
         opType = OperandType.Bool,
         rd = 2,
         rs1 = 1,
         imm = 1L
       )
-      val nonIntWords = Seq(
-        fpAdd,
-        boolAddi,
-        BigInt(0)
-      )
+      val invalidWords =
+        invalidRoundingWords ++ unimplFloatWords ++ Seq(boolAddi, BigInt(0))
 
-      nonIntWords.foreach { word =>
+      invalidWords.foreach { word =>
         dut.io.word.poke(word.U(64.W))
         dut.clock.step()
         dut.io.out.func.expect(FuncType.None)

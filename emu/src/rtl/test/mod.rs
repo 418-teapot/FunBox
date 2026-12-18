@@ -3,6 +3,8 @@ use iss::run::{Step, Writeback};
 
 use super::{RetireObserved, compare_step, default_max_cycles};
 
+mod float;
+
 #[test]
 fn default_max_cycles_saturates_on_extreme_delay() {
     assert_eq!(default_max_cycles(1, usize::MAX), usize::MAX);

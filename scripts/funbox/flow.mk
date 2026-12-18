@@ -13,7 +13,7 @@ FUNBOX_CORE_RTL := out/funbox/coreVerilog.dest/Core.sv
 FUNBOX_CORE_RTL_INPUTS := build.mill .mill-jvm-version \
 	$(FUNBOX_ISA_INPUTS) \
 	funbox/src/FunBox.scala \
-	$(wildcard funbox/src/isa/*.scala funbox/src/core/*.scala)
+	$(shell find funbox/src/isa funbox/src/core -name '*.scala')
 
 .PHONY: funbox funbox-core funbox-test funbox-format funbox-check funbox-clean
 

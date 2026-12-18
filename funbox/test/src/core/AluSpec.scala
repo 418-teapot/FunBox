@@ -5,7 +5,7 @@ import chisel3.simulator.EphemeralSimulator._
 import funbox.isa._
 import org.scalatest.flatspec.AnyFlatSpec
 
-class IntAluSpec extends AnyFlatSpec {
+class AluSpec extends AnyFlatSpec {
   private case class AluCase(
       opType: Int,
       sat: Boolean,
@@ -15,7 +15,7 @@ class IntAluSpec extends AnyFlatSpec {
       expected: BigInt
   )
 
-  private def runCases(dut: IntAlu, cases: Seq[AluCase]): Unit = {
+  private def runCases(dut: Alu, cases: Seq[AluCase]): Unit = {
     cases.foreach { c =>
       dut.io.opType.poke(c.opType.U)
       dut.io.sat.poke(c.sat.B)
@@ -37,8 +37,8 @@ class IntAluSpec extends AnyFlatSpec {
   private val s64Max = BigInt("7fffffffffffffff", 16)
   private val s64Min = BigInt("8000000000000000", 16)
 
-  "IntAlu" should "compute U64 add and addi with wrap and saturation" in {
-    simulate(new IntAlu) { dut =>
+  "Alu" should "compute U64 add and addi with wrap and saturation" in {
+    simulate(new Alu) { dut =>
       runCases(
         dut,
         Seq(
@@ -91,7 +91,7 @@ class IntAluSpec extends AnyFlatSpec {
   }
 
   it should "compute S64 add and addi with sign-ext immediate, wrap, and saturation" in {
-    simulate(new IntAlu) { dut =>
+    simulate(new Alu) { dut =>
       runCases(
         dut,
         Seq(
@@ -141,7 +141,7 @@ class IntAluSpec extends AnyFlatSpec {
   }
 
   it should "compute U32 and S32 add and addi with masking and 64-bit extension" in {
-    simulate(new IntAlu) { dut =>
+    simulate(new Alu) { dut =>
       runCases(
         dut,
         Seq(
@@ -225,7 +225,7 @@ class IntAluSpec extends AnyFlatSpec {
   }
 
   it should "compute U16 and S16 add and addi with masking and 64-bit extension" in {
-    simulate(new IntAlu) { dut =>
+    simulate(new Alu) { dut =>
       runCases(
         dut,
         Seq(
@@ -315,7 +315,7 @@ class IntAluSpec extends AnyFlatSpec {
   }
 
   it should "compute U8 and S8 add and addi with masking and 64-bit extension" in {
-    simulate(new IntAlu) { dut =>
+    simulate(new Alu) { dut =>
       runCases(
         dut,
         Seq(
@@ -412,7 +412,7 @@ class IntAluSpec extends AnyFlatSpec {
     }
   }
 
-  private def refIntAlu(
+  private def refAlu(
       opType: Int,
       sat: Boolean,
       isAddi: Boolean,
@@ -493,7 +493,7 @@ class IntAluSpec extends AnyFlatSpec {
       OperandType.S8
     )
 
-    simulate(new IntAlu) { dut =>
+    simulate(new Alu) { dut =>
       val cases = scala.collection.mutable.ArrayBuffer.empty[AluCase]
       for {
         opType <- opTypes
@@ -525,7 +525,7 @@ class IntAluSpec extends AnyFlatSpec {
             isAddi,
             a,
             rhsArg,
-            refIntAlu(opType, sat, isAddi, a, rhsArg)
+            refAlu(opType, sat, isAddi, a, rhsArg)
           )
         }
         for (_ <- 0 until 16) {
@@ -537,7 +537,7 @@ class IntAluSpec extends AnyFlatSpec {
             isAddi,
             a,
             rhsArg,
-            refIntAlu(opType, sat, isAddi, a, rhsArg)
+            refAlu(opType, sat, isAddi, a, rhsArg)
           )
         }
       }

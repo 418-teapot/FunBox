@@ -32,6 +32,7 @@ pub fn render() -> Result<String, String> {
     let opcode_field = common_opcode_field(&formats)?;
     let type_width = common_field_width(&formats, FieldKind::Type)?;
     let max_int_type = contiguous_max_int_type()?;
+    let (min_float_type, max_float_type) = contiguous_float_range()?;
 
     validate_instruction_ids()?;
 
@@ -48,7 +49,13 @@ pub fn render() -> Result<String, String> {
     write_constants(&mut out, gpr_addr_width, pred_addr_width);
     write_formats(&mut out, opcode_field, &formats);
     write_opcodes(&mut out);
-    write_operand_types(&mut out, max_int_type, type_width);
+    write_operand_types(
+        &mut out,
+        max_int_type,
+        min_float_type,
+        max_float_type,
+        type_width,
+    );
     write_enum_object(
         &mut out,
         "Rounding mode encodings generated from `isa`.",
@@ -212,6 +219,35 @@ fn contiguous_max_int_type() -> Result<Type, String> {
         .ok_or_else(|| "ISA defines no integer operand types".to_owned())
 }
 
+fn contiguous_float_range() -> Result<(Type, Type), String> {
+    let mut floats: Vec<Type> = Type::ALL
+        .iter()
+        .copied()
+        .filter(|ty| ty.is_float())
+        .collect();
+    floats.sort_by_key(|ty| ty.code());
+
+    let Some(&first) = floats.first() else {
+        return Err("ISA defines no floating-point operand types".to_owned());
+    };
+
+    for (offset, ty) in floats.iter().copied().enumerate() {
+        let expected = first.code() + offset as u64;
+        if ty.code() != expected {
+            return Err(format!(
+                "floating-point type codes must be contiguous; expected {expected} for {ty:?}, got {}",
+                ty.code()
+            ));
+        }
+    }
+
+    let Some(&last) = floats.last() else {
+        return Err("ISA defines no floating-point operand types".to_owned());
+    };
+
+    Ok((first, last))
+}
+
 fn validate_instruction_ids() -> Result<(), String> {
     for (index, spec) in INSTRUCTIONS.iter().copied().enumerate() {
         if spec.id.is_empty() {
@@ -306,7 +342,13 @@ fn write_opcodes(out: &mut String) {
     let _ = writeln!(out);
 }
 
-fn write_operand_types(out: &mut String, max_int: Type, type_width: u32) {
+fn write_operand_types(
+    out: &mut String,
+    max_int: Type,
+    min_float: Type,
+    max_float: Type,
+    type_width: u32,
+) {
     let _ = writeln!(
         out,
         "/** Operand element type encodings generated from `isa`. */"
@@ -319,6 +361,10 @@ fn write_operand_types(out: &mut String, max_int: Type, type_width: u32) {
     let _ = writeln!(
         out,
         "  def isInt(opType: UInt): Bool = opType <= {max_int:?}.U({type_width}.W)"
+    );
+    let _ = writeln!(
+        out,
+        "  def isFloat(opType: UInt): Bool = opType >= {min_float:?}.U({type_width}.W) && opType <= {max_float:?}.U({type_width}.W)"
     );
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
