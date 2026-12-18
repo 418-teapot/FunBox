@@ -77,13 +77,20 @@ class DecoderSpec extends AnyFlatSpec {
     }
   }
 
-  it should "decode 5 IEEE float ADD and ADDI with valid rounding into FuncType.Fpu and mask wbEn when rd == 0" in {
-    val ieeeFloats = Seq(
+  it should "decode all 12 float ADD and ADDI with valid rounding into FuncType.Fpu and mask wbEn when rd == 0" in {
+    val allFloats = Seq(
       OperandType.F32,
       OperandType.Tf32,
       OperandType.F16,
       OperandType.Bf16,
-      OperandType.F8e5m2
+      OperandType.F8e8m0fnu,
+      OperandType.F8e5m2,
+      OperandType.F8e5m2fnuz,
+      OperandType.F8e4m3fn,
+      OperandType.F8e4m3fnuz,
+      OperandType.F6e3m2fn,
+      OperandType.F6e2m3fn,
+      OperandType.F4e2m1fn
     )
     val validRoundings = Seq(
       RoundingMode.Rne,
@@ -95,7 +102,7 @@ class DecoderSpec extends AnyFlatSpec {
 
     simulate(new Decoder) { dut =>
       for {
-        opType <- ieeeFloats
+        opType <- allFloats
         rnd <- validRoundings
       } {
         val addWord = Encoding.encodeAdd(
@@ -158,17 +165,14 @@ class DecoderSpec extends AnyFlatSpec {
     }
   }
 
-  it should "downgrade invalid rounding, unimplemented floats, Bool, and unknown opcodes to FuncType.None with wbEn = false" in {
-    val ieeeFloats = Seq(
+  it should "downgrade invalid rounding, Bool, reserved type codes, and unknown opcodes to FuncType.None with wbEn = false" in {
+    val allFloats = Seq(
       OperandType.F32,
       OperandType.Tf32,
       OperandType.F16,
       OperandType.Bf16,
-      OperandType.F8e5m2
-    )
-    val invalidRoundings = Seq(RoundingMode.None, 6, 7)
-    val unimplFloats = Seq(
       OperandType.F8e8m0fnu,
+      OperandType.F8e5m2,
       OperandType.F8e5m2fnuz,
       OperandType.F8e4m3fn,
       OperandType.F8e4m3fnuz,
@@ -176,10 +180,12 @@ class DecoderSpec extends AnyFlatSpec {
       OperandType.F6e2m3fn,
       OperandType.F4e2m1fn
     )
+    val invalidRoundings = Seq(RoundingMode.None, 6, 7)
+    val reservedTypes = Seq(20, 30)
 
     simulate(new Decoder) { dut =>
       val invalidRoundingWords = for {
-        opType <- ieeeFloats
+        opType <- allFloats
         rnd <- invalidRoundings
         word <- Seq(
           Encoding.encodeAdd(
@@ -199,7 +205,7 @@ class DecoderSpec extends AnyFlatSpec {
         )
       } yield word
 
-      val unimplFloatWords = unimplFloats.flatMap { opType =>
+      val reservedTypeWords = reservedTypes.flatMap { opType =>
         Seq(
           Encoding.encodeAdd(
             opType = opType,
@@ -225,7 +231,7 @@ class DecoderSpec extends AnyFlatSpec {
         imm = 1L
       )
       val invalidWords =
-        invalidRoundingWords ++ unimplFloatWords ++ Seq(boolAddi, BigInt(0))
+        invalidRoundingWords ++ reservedTypeWords ++ Seq(boolAddi, BigInt(0))
 
       invalidWords.foreach { word =>
         dut.io.word.poke(word.U(64.W))

@@ -36,10 +36,8 @@ class Fpu extends Module {
   unpackC.io.fmtOH := io.req.bits.fmtOH
   unpackC.io.raw := io.req.bits.rs2Data
 
-  private val bias8 = Mux1H(
-    io.req.bits.fmtOH,
-    FpFormatTable.specs.map(_.bias.U(8.W))
-  )
+  private val bias8 =
+    FpFormatTable.constByFmt(io.req.bits.fmtOH, 8)(s => BigInt(s.bias))
 
   private val constOne = Wire(new FpInternal)
   constOne.sign := false.B

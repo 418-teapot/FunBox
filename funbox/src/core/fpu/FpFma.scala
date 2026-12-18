@@ -20,7 +20,12 @@ class FpFmaAligned extends Bundle {
   val zeroSign = Bool()
   val topExp = SInt(11.W)
   val pExt = UInt(77.W)
-  val cExt = UInt(77.W)
+  val cFine55 = UInt(55.W)
+  val cSig = UInt(24.W)
+  val cCoarseShift = UInt(2.W)
+  val cAbovePNoZero = Bool()
+  val shiftGe76 = Bool()
+  val cSticky = Bool()
 }
 
 /** Stage 2 -> Stage 3 payload produced by `FpFmaAddLza`. */
@@ -49,7 +54,12 @@ class FpFmaResult extends Bundle {
   val sat = Bool()
   val sign = Bool()
   val exp = SInt(11.W)
-  val extSig = UInt(27.W)
+  val sig24 = UInt(24.W)
+  val lsb = Bool()
+  val guard = Bool()
+  val sticky = Bool()
+  val fracAllOnes = Bool()
+  val fracMaxMinusOne = Bool()
   val isZero = Bool()
   val isInf = Bool()
   val isNaN = Bool()
@@ -67,8 +77,8 @@ class FpFmaAlignIO extends Bundle {
   val out = Output(new FpFmaAligned)
 }
 
-/** Combinational Stage 1: special-case resolution, 24x24 product, and 76-bit
-  * fixed-anchor alignment window for `A * B + C`.
+/** Combinational Stage 1: special-case resolution, 24x24 product, fine
+  * alignment shift (0..31 bits), and parallel sticky precomputation.
   */
 class FpFmaAlign extends Module {
   val io = IO(new FpFmaAlignIO)
@@ -96,14 +106,9 @@ class FpFmaAlign extends Module {
     (s, c)
   }
   private val minRawExp =
-    if (FpFormatTable.specs.map(_.minRawExp).distinct.size == 1)
-      FpFormatTable.specs.head.minRawExp.S(11.W)
-    else
-      Mux1H(io.fmtOH, FpFormatTable.specs.map(_.minRawExp.S(11.W)))
-  private val k27MinusBias = Mux1H(
-    io.fmtOH,
-    FpFormatTable.specs.map(s => (27 - s.bias).S(11.W).asUInt)
-  )
+    FpFormatTable.constByFmt(io.fmtOH, 11)(s => BigInt(s.minRawExp)).asSInt
+  private val k27MinusBias =
+    FpFormatTable.constByFmt(io.fmtOH, 11)(s => BigInt(27 - s.bias))
   private val aRawU = Cat(0.U(3.W), io.a.rawExp)
   private val bRawU = Cat(0.U(3.W), io.b.rawExp)
   private val cRawU = Cat(0.U(3.W), io.c.rawExp)
@@ -130,22 +135,35 @@ class FpFmaAlign extends Module {
   private val topExp =
     Mux(cAboveP, cEffExp, Mux(pUnderflows, minRawExp, pTopRaw))
 
-  private val cPre = Cat(io.c.sig, 0.U(52.W))
+  // Align `c.sig` in the 76-bit fixed-anchor window (`c.sig` starts at [75:52]
+  // with 52 trailing zeros). Fine right-shift (0..31 bits) leaves [20:0] zero
+  // and drops no bits; coarse shift (32/64 bits) and final alignment selection
+  // run at the start of Stage 2.
+  private val alignWindowBits = 76
+  private val cPreZeroPad = 52
+  private val fineShiftMax = 31
+  private val stickyMinShift = cPreZeroPad + 1
+  private val stickyTableEntries = alignWindowBits - stickyMinShift
+
   private val shiftAmt = rawDiff.asUInt(6, 0)
-  private val (cShifted, cLostSticky) = (0 until 7).foldLeft((cPre, false.B)) {
-    case ((cur, st), stage) =>
-      val amt = 1 << stage
-      val doShift = shiftAmt(stage)
-      val nextVal = Mux(doShift, Cat(0.U(amt.W), cur(75, amt)), cur)
-      val dropped = cur(amt - 1, 0).orR
-      val nextSt = st || (doShift && dropped)
-      (nextVal, nextSt)
+  private val cFinePre = Cat(io.c.sig, 0.U(fineShiftMax.W))
+  private val cFine55 = (0 until 5).foldLeft(cFinePre) { case (cur, stage) =>
+    val amt = 1 << stage
+    Mux(shiftAmt(stage), Cat(0.U(amt.W), cur(54, amt)), cur)
   }
-  private val shiftGe76 = rawDiff >= 76.S(11.W)
-  private val cAligned =
-    Mux(cAbovePNoZero, cPre, Mux(shiftGe76, 0.U(76.W), cShifted))
-  private val cSticky =
-    !cAboveP && Mux(shiftGe76, !io.c.isZero, cLostSticky)
+
+  // `c.sig(k)` shifts out of the 76-bit window once `rawDiff >= 53 + k`.
+  // Precomputing the 23-bit prefix-OR of `c.sig` in parallel with `rawDiff`
+  // delivers `cSticky` directly from `s1Reg` to Stage 2's adder bit 0.
+  private val sigOrPrefix = VecInit(
+    (0 until stickyTableEntries).map(k => io.c.sig(k, 0).orR) ++
+      Seq.fill(32 - stickyTableEntries)(false.B)
+  )
+  private val shiftGeSticky = rawDiff >= stickyMinShift.S(11.W)
+  private val shiftGe76 = rawDiff >= alignWindowBits.S(11.W)
+  private val stickyIdx = (rawDiff - stickyMinShift.S(11.W))(4, 0)
+  private val cLostSticky = Mux(shiftGeSticky, sigOrPrefix(stickyIdx), false.B)
+  private val cSticky = !cAboveP && Mux(shiftGe76, !io.c.isZero, cLostSticky)
   private val prodWin =
     Mux(pUnderflows || cAboveP, 0.U(76.W), Cat(0.U(26.W), prod48, 0.U(2.W)))
   private val pSticky = (pUnderflows || cAboveP) && !pIsZero
@@ -164,7 +182,12 @@ class FpFmaAlign extends Module {
   io.out.zeroSign := zeroSign
   io.out.topExp := topExp
   io.out.pExt := Cat(prodWin, pSticky)
-  io.out.cExt := Cat(cAligned, cSticky)
+  io.out.cFine55 := cFine55
+  io.out.cSig := io.c.sig
+  io.out.cCoarseShift := shiftAmt(6, 5)
+  io.out.cAbovePNoZero := cAbovePNoZero
+  io.out.shiftGe76 := shiftGe76
+  io.out.cSticky := cSticky
 }
 
 /** Stage 2 ports for 77-bit effective add/sub and parallel LZA. */
@@ -173,14 +196,29 @@ class FpFmaAddLzaIO extends Bundle {
   val out = Output(new FpFmaAddLzaOut)
 }
 
-/** Combinational Stage 2: 77-bit effective add/sub in parallel with
-  * bidirectional Schmookler-Nowka LZA and single logarithmic tree CLZ.
+/** Combinational Stage 2: coarse alignment shift (32/64 bits), final alignment
+  * selection, and 77-bit effective add/sub in parallel with bidirectional
+  * Schmookler-Nowka LZA and single logarithmic tree CLZ.
   */
 class FpFmaAddLza extends Module {
   val io = IO(new FpFmaAddLzaIO)
 
   private val pExt = io.in.pExt
-  private val cExt = io.in.cExt
+  private val cAfterFine = Cat(io.in.cFine55, 0.U(21.W))
+  private val cAfter32 = Mux(
+    io.in.cCoarseShift(0),
+    Cat(0.U(32.W), cAfterFine(75, 32)),
+    cAfterFine
+  )
+  private val cShifted = Mux(
+    io.in.cCoarseShift(1),
+    Cat(0.U(64.W), cAfter32(75, 64)),
+    cAfter32
+  )
+  private val cPre = Cat(io.in.cSig, 0.U(52.W))
+  private val cAligned =
+    Mux(io.in.cAbovePNoZero, cPre, Mux(io.in.shiftGe76, 0.U(76.W), cShifted))
+  private val cExt = Cat(cAligned, io.in.cSticky)
   private val effSub = io.in.effSub
 
   private val cOp = Mux(effSub, ~cExt, cExt)
@@ -239,10 +277,7 @@ class FpFmaAddLza extends Module {
   private val rawLzaShift = treeClz77(Mux(effSub, fSub, aOrBShift))
 
   private val minRawExp =
-    if (FpFormatTable.specs.map(_.minRawExp).distinct.size == 1)
-      FpFormatTable.specs.head.minRawExp.S(11.W)
-    else
-      Mux1H(io.in.fmtOH, FpFormatTable.specs.map(_.minRawExp.S(11.W)))
+    FpFormatTable.constByFmt(io.in.fmtOH, 11)(s => BigInt(s.minRawExp)).asSInt
   private val maxLeftShift = (io.in.topExp - minRawExp).asUInt(8, 0)
   private val lzaShift9 = Cat(0.U(2.W), rawLzaShift)
   private val shiftClamped = lzaShift9 >= maxLeftShift
@@ -272,7 +307,8 @@ class FpFmaNormIO extends Bundle {
 }
 
 /** Combinational Stage 3: 7-stage logarithmic left-shift, 1-bit LZA error
-  * correction, exponent update, and 27-bit `(sig[23:0], G, R, S)` extraction.
+  * correction, exponent update, 24-bit significand, and per-format rounding
+  * flag extraction.
   */
 class FpFmaNorm extends Module {
   val io = IO(new FpFmaNormIO)
@@ -293,6 +329,26 @@ class FpFmaNorm extends Module {
   private val low50Or = preNorm77(49, 0).orR
   private val sticky = low50Or || (!needCorr && preNorm77(50))
 
+  private val extSig = Cat(top26, sticky)
+  private val lsb = FpFormatTable.mux1HGrouped(io.in.fmtOH)(_.fracBits)(s =>
+    extSig(26 - s.fracBits)
+  )
+  private val guard = FpFormatTable.mux1HGrouped(io.in.fmtOH)(_.fracBits)(s =>
+    extSig(25 - s.fracBits)
+  )
+  private val roundSticky =
+    FpFormatTable.mux1HGrouped(io.in.fmtOH)(_.fracBits)(s =>
+      extSig(24 - s.fracBits, 0) =/= 0.U
+    )
+  private val fracAllOnes =
+    FpFormatTable.mux1HGrouped(io.in.fmtOH)(_.fracBits) { s =>
+      if (s.fracBits > 0) extSig(25, 26 - s.fracBits).andR else true.B
+    }
+  private val fracMaxMinusOne =
+    FpFormatTable.mux1HGroupedOpt(io.in.fmtOH, false.B)(s =>
+      if (s.maxExpFracAllOnesIsNaN) Some(s.fracBits) else None
+    )(s => extSig(25, 26 - s.fracBits) === (s.fracMask - 1).U(s.fracBits.W))
+
   private val rdnMode = io.in.rounding === RoundingMode.Rdn.U
   private val finOrCancelSign = Mux(io.in.cancelledZero, rdnMode, io.in.resSign)
 
@@ -305,7 +361,12 @@ class FpFmaNorm extends Module {
     Mux(io.in.bothZero, io.in.zeroSign, finOrCancelSign)
   )
   io.out.exp := resExp
-  io.out.extSig := Cat(top26, sticky)
+  io.out.sig24 := extSig(26, 3)
+  io.out.lsb := lsb
+  io.out.guard := guard
+  io.out.sticky := roundSticky
+  io.out.fracAllOnes := fracAllOnes
+  io.out.fracMaxMinusOne := fracMaxMinusOne
   io.out.isZero := io.in.bothZero || io.in.cancelledZero
   io.out.isInf := io.in.resIsInf
   io.out.isNaN := io.in.resIsNaN

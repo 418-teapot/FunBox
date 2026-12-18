@@ -70,7 +70,7 @@ class FpuSpec extends AnyFlatSpec {
     RoundingMode.Rmm
   )
 
-  private def refIeeeAdd(
+  private def refFpAdd(
       spec: FpFormatSpec,
       rounding: Int,
       sat: Boolean,
@@ -86,20 +86,60 @@ class FpuSpec extends AnyFlatSpec {
     def decode(word: BigInt): Decoded = {
       val mask = (BigInt(1) << spec.totalBits) - 1
       val bits = (word >> spec.shift) & mask
-      val sign = ((bits >> (spec.totalBits - 1)) & 1) != 0
+      val sign =
+        if (spec.hasSign) ((bits >> (spec.totalBits - 1)) & 1) != 0 else false
       val rawExp = ((bits >> spec.fracBits) & spec.expMask).toInt
       val frac = bits & spec.fracMask
-      if (rawExp == spec.expMask) {
-        if (frac == 0) InfVal(sign) else NaNVal()
-      } else if (rawExp == 0) {
-        if (frac == 0) ZeroVal(sign)
-        else FinVal(sign, frac, spec.minExp - spec.fracBits)
-      } else {
-        FinVal(
-          sign,
-          (BigInt(1) << spec.fracBits) | frac,
-          rawExp - spec.bias - spec.fracBits
-        )
+      spec.nanEncoding match {
+        case NanEncoding.Ieee =>
+          if (rawExp == spec.expMask) {
+            if (frac == 0) InfVal(sign) else NaNVal()
+          } else if (rawExp == 0) {
+            if (frac == 0) ZeroVal(sign)
+            else FinVal(sign, frac, spec.minExp - spec.fracBits)
+          } else {
+            FinVal(
+              sign,
+              (BigInt(1) << spec.fracBits) | frac,
+              rawExp - spec.bias - spec.fracBits
+            )
+          }
+        case NanEncoding.AllOnes =>
+          if (rawExp == spec.expMask && frac == spec.fracMask) {
+            NaNVal()
+          } else if (spec.hasSubnormal && rawExp == 0) {
+            if (frac == 0) ZeroVal(sign)
+            else FinVal(sign, frac, spec.minExp - spec.fracBits)
+          } else {
+            FinVal(
+              sign,
+              (BigInt(1) << spec.fracBits) | frac,
+              rawExp - spec.bias - spec.fracBits
+            )
+          }
+        case NanEncoding.NegZero =>
+          if (rawExp == 0 && frac == 0) {
+            if (sign) NaNVal() else ZeroVal(false)
+          } else if (rawExp == 0) {
+            FinVal(sign, frac, spec.minExp - spec.fracBits)
+          } else {
+            FinVal(
+              sign,
+              (BigInt(1) << spec.fracBits) | frac,
+              rawExp - spec.bias - spec.fracBits
+            )
+          }
+        case NanEncoding.None =>
+          if (rawExp == 0) {
+            if (frac == 0) ZeroVal(sign)
+            else FinVal(sign, frac, spec.minExp - spec.fracBits)
+          } else {
+            FinVal(
+              sign,
+              (BigInt(1) << spec.fracBits) | frac,
+              rawExp - spec.bias - spec.fracBits
+            )
+          }
       }
     }
 
@@ -114,6 +154,15 @@ class FpuSpec extends AnyFlatSpec {
     def encodeSign(sign: Boolean): BigInt =
       if (sign) spec.signBitMask else BigInt(0)
 
+    def encodeZero(sign: Boolean): BigInt =
+      if (spec.hasNegZero && sign) spec.signBitMask else BigInt(0)
+
+    def overflowResult(sign: Boolean): BigInt =
+      if (!spec.hasNaN || sat || !roundToInf(sign))
+        encodeSign(sign) | spec.maxFinite
+      else if (spec.hasInf) encodeSign(sign) | spec.infMag
+      else spec.canonicalNaN
+
     (decode(rs1), decode(rs2)) match {
       case (NaNVal(), _) | (_, NaNVal()) =>
         spec.canonicalNaN
@@ -125,7 +174,7 @@ class FpuSpec extends AnyFlatSpec {
         encodeSign(s) | spec.infMag
       case (ZeroVal(sa), ZeroVal(sb)) =>
         val s = if (sa == sb) sa else rounding == RoundingMode.Rdn
-        encodeSign(s)
+        encodeZero(s)
       case (ZeroVal(_), FinVal(_, _, _)) =>
         val mask = (BigInt(1) << spec.totalBits) - 1
         ((rs2 >> spec.shift) & mask) << spec.shift
@@ -138,7 +187,7 @@ class FpuSpec extends AnyFlatSpec {
         val vb = (if (sb) -mb else mb) << (eb - minE)
         val sum = va + vb
         if (sum == 0) {
-          encodeSign(rounding == RoundingMode.Rdn)
+          encodeZero(rounding == RoundingMode.Rdn)
         } else {
           val sign = sum < 0
           val mag = sum.abs
@@ -166,16 +215,17 @@ class FpuSpec extends AnyFlatSpec {
             }
           val qRounded = if (roundUp) q + 1 else q
           if (qRounded == 0) {
-            encodeSign(sign)
+            encodeZero(sign)
           } else {
             val scaledMag = qRounded << (ulpExp - (spec.minExp - spec.fracBits))
-            val maxScaled =
-              (((BigInt(
-                1
-              ) << (spec.fracBits + 1)) - 1) << (spec.maxExp - spec.minExp))
+            val maxTopMant =
+              if (spec.maxExpFracAllOnesIsNaN)
+                (BigInt(1) << (spec.fracBits + 1)) - 2
+              else
+                (BigInt(1) << (spec.fracBits + 1)) - 1
+            val maxScaled = maxTopMant << (spec.maxExp - spec.minExp)
             if (scaledMag > maxScaled) {
-              if (sat || !roundToInf(sign)) encodeSign(sign) | spec.maxFinite
-              else encodeSign(sign) | spec.infMag
+              overflowResult(sign)
             } else {
               val finalMsb = qRounded.bitLength - 1
               val finalNormExp = finalMsb + ulpExp
@@ -193,8 +243,11 @@ class FpuSpec extends AnyFlatSpec {
                   val f = (sigNorm & spec.fracMask).toInt
                   (e, f)
                 }
+              val packedSign =
+                if (spec.hasSign && sign) BigInt(1) << (spec.totalBits - 1)
+                else BigInt(0)
               val packed =
-                ((if (sign) BigInt(1) else BigInt(0)) << (spec.totalBits - 1)) |
+                packedSign |
                   (BigInt(encExp) << spec.fracBits) |
                   BigInt(encFrac)
               packed << spec.shift
@@ -204,72 +257,103 @@ class FpuSpec extends AnyFlatSpec {
     }
   }
 
-  "Fpu" should "match exact IEEE-754 reference across all 5 formats, 5 rounding modes, sat, boundaries, and random vectors" in {
+  "Fpu" should "match exact reference across all 12 formats, 5 rounding modes, sat, boundaries, exhaustive FP4, and random vectors" in {
     val rng = new scala.util.Random(0x20260417L)
     val cases = scala.collection.mutable.ArrayBuffer.empty[FpCase]
 
     for (spec <- FpFormatTable.specs) {
-      val posZero = BigInt(0)
-      val negZero = spec.signBitMask
-      val minSub = BigInt(1) << spec.shift
-      val negMinSub = spec.signBitMask | minSub
-      val maxSub = BigInt(spec.fracMask) << spec.shift
-      val minNorm = (BigInt(1) << spec.fracBits) << spec.shift
-      val one = (BigInt(spec.bias) << spec.fracBits) << spec.shift
-      val negOne = spec.signBitMask | one
-      val halfUlp =
-        (BigInt(spec.bias - spec.fracBits - 1) << spec.fracBits) << spec.shift
-      val maxFin = spec.maxFinite
-      val negMaxFin = spec.signBitMask | spec.maxFinite
-      val posInf = spec.infMag
-      val negInf = spec.signBitMask | spec.infMag
-      val sNaN = (spec.infMag | minSub)
-
-      val boundaries = Seq(
-        posZero,
-        negZero,
-        minSub,
-        negMinSub,
-        maxSub,
-        minNorm,
-        one,
-        negOne,
-        halfUlp,
-        maxFin,
-        negMaxFin,
-        posInf,
-        negInf,
-        sNaN
-      )
-
-      for {
-        rnd <- roundings
-        sat <- Seq(false, true)
-      } {
+      if (spec.totalBits == 4) {
         for {
-          a <- boundaries
-          b <- boundaries
+          rnd <- roundings
+          sat <- Seq(false, true)
+          a <- 0 until 16
+          b <- 0 until 16
         } {
           cases += FpCase(
             spec.opType,
             rnd,
             sat,
-            a,
-            b,
-            refIeeeAdd(spec, rnd, sat, a, b)
+            BigInt(a),
+            BigInt(b),
+            refFpAdd(spec, rnd, sat, BigInt(a), BigInt(b))
           )
         }
-        for (_ <- 0 until 8) {
-          val a = BigInt(64, rng)
-          val b = BigInt(64, rng)
-          cases += FpCase(
-            spec.opType,
-            rnd,
-            sat,
-            a,
-            b,
-            refIeeeAdd(spec, rnd, sat, a, b)
-          )
+      } else {
+        val boundaries = if (!spec.hasSign) {
+          Seq(0, 1, 2, 3, 0x7e, 0x7f, 0x80, 0xfc, 0xfd, 0xfe, 0xff)
+            .map(BigInt(_))
+        } else {
+          val posZero = BigInt(0)
+          val signBit = spec.signBitMask
+          val minSub = BigInt(1) << spec.shift
+          val negMinSub = signBit | minSub
+          val maxSub = BigInt(spec.fracMask) << spec.shift
+          val minNorm = (BigInt(1) << spec.fracBits) << spec.shift
+          val one = (BigInt(spec.bias) << spec.fracBits) << spec.shift
+          val negOne = signBit | one
+          val halfUlpShift = spec.bias - spec.fracBits - 1
+          val halfUlpOpt =
+            if (halfUlpShift > 0)
+              Some((BigInt(halfUlpShift) << spec.fracBits) << spec.shift)
+            else if (halfUlpShift == 0 && spec.fracBits > 0)
+              Some((BigInt(1) << (spec.fracBits - 1)) << spec.shift)
+            else None
+          val maxFin = spec.maxFinite
+          val negMaxFin = signBit | spec.maxFinite
+          val infList =
+            if (spec.hasInf) Seq(spec.infMag, signBit | spec.infMag)
+            else Seq.empty
+          val nanList = spec.nanEncoding match {
+            case NanEncoding.Ieee =>
+              Seq(spec.canonicalNaN, spec.infMag | minSub)
+            case NanEncoding.AllOnes =>
+              Seq(spec.canonicalNaN, signBit | spec.canonicalNaN)
+            case NanEncoding.NegZero => Seq(spec.canonicalNaN)
+            case NanEncoding.None    => Seq.empty
+          }
+          Seq(
+            posZero,
+            signBit,
+            minSub,
+            negMinSub,
+            maxSub,
+            minNorm,
+            one,
+            negOne,
+            maxFin,
+            negMaxFin
+          ) ++ halfUlpOpt ++ infList ++ nanList
+        }
+
+        for {
+          rnd <- roundings
+          sat <- Seq(false, true)
+        } {
+          for {
+            a <- boundaries
+            b <- boundaries
+          } {
+            cases += FpCase(
+              spec.opType,
+              rnd,
+              sat,
+              a,
+              b,
+              refFpAdd(spec, rnd, sat, a, b)
+            )
+          }
+          for (_ <- 0 until 8) {
+            val a = BigInt(64, rng)
+            val b = BigInt(64, rng)
+            cases += FpCase(
+              spec.opType,
+              rnd,
+              sat,
+              a,
+              b,
+              refFpAdd(spec, rnd, sat, a, b)
+            )
+          }
         }
       }
     }
@@ -394,6 +478,231 @@ class FpuSpec extends AnyFlatSpec {
         0x3f800001L,
         0x34000000L
       )
+    )
+    simulate(new Fpu) { dut =>
+      runPipelined(dut, cases)
+    }
+  }
+
+  it should "handle new FP8/FP6/FP4 edge cases (F8e4m3fn boundary, FNUZ zero, E8M0 gap, finite-only saturation)" in {
+    val cases = Seq(
+      // F8e4m3fn: 448 (0x7e) + 16 (0x58) = 464 (tie to even 448)
+      FpCase(
+        OperandType.F8e4m3fn,
+        RoundingMode.Rne,
+        false,
+        0x7eL,
+        0x58L,
+        0x7eL
+      ),
+      FpCase(
+        OperandType.F8e4m3fn,
+        RoundingMode.Rmm,
+        false,
+        0x7eL,
+        0x58L,
+        0x7fL
+      ),
+      FpCase(OperandType.F8e4m3fn, RoundingMode.Rmm, true, 0x7eL, 0x58L, 0x7eL),
+      // F8e4m3fn: 448 (0x7e) + 24 (0x5c) = 472, 448 + 32 (0x60) = 480
+      FpCase(
+        OperandType.F8e4m3fn,
+        RoundingMode.Rne,
+        false,
+        0x7eL,
+        0x5cL,
+        0x7fL
+      ),
+      FpCase(
+        OperandType.F8e4m3fn,
+        RoundingMode.Rtz,
+        false,
+        0x7eL,
+        0x60L,
+        0x7eL
+      ),
+      FpCase(
+        OperandType.F8e4m3fn,
+        RoundingMode.Rne,
+        false,
+        0x7eL,
+        0x60L,
+        0x7fL
+      ),
+      // F8e4m3fn: -448 (0xfe) + (-16) (0xd8) under Rdn
+      FpCase(
+        OperandType.F8e4m3fn,
+        RoundingMode.Rdn,
+        false,
+        0xfeL,
+        0xd8L,
+        0x7fL
+      ),
+      FpCase(OperandType.F8e4m3fn, RoundingMode.Rdn, true, 0xfeL, 0xd8L, 0xfeL),
+      // FNUZ: -1.0 + 1.0 under Rdn must output +0 (0x00), never 0x80 (NaN)
+      FpCase(
+        OperandType.F8e5m2fnuz,
+        RoundingMode.Rdn,
+        false,
+        0xc0L,
+        0x40L,
+        0x00L
+      ),
+      FpCase(
+        OperandType.F8e4m3fnuz,
+        RoundingMode.Rdn,
+        false,
+        0xc0L,
+        0x40L,
+        0x00L
+      ),
+      FpCase(
+        OperandType.F8e5m2fnuz,
+        RoundingMode.Rne,
+        false,
+        0x7fL,
+        0x7fL,
+        0x80L
+      ),
+      FpCase(
+        OperandType.F8e5m2fnuz,
+        RoundingMode.Rne,
+        true,
+        0x7fL,
+        0x7fL,
+        0x7fL
+      ),
+      FpCase(
+        OperandType.F8e4m3fnuz,
+        RoundingMode.Rtz,
+        false,
+        0x7fL,
+        0x7fL,
+        0x7fL
+      ),
+      // F8e8m0fnu: gap=0/1/2 and 0xfe overflow
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rne,
+        false,
+        0x00L,
+        0x00L,
+        0x01L
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rne,
+        false,
+        0x00L,
+        0x01L,
+        0x02L
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rtz,
+        false,
+        0x00L,
+        0x01L,
+        0x01L
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rne,
+        false,
+        0x00L,
+        0x02L,
+        0x02L
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rup,
+        false,
+        0x00L,
+        0x02L,
+        0x03L
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rne,
+        false,
+        0xfeL,
+        0xfeL,
+        0xffL
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rne,
+        true,
+        0xfeL,
+        0xfeL,
+        0xfeL
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rtz,
+        false,
+        0xfeL,
+        0xfeL,
+        0xfeL
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rup,
+        false,
+        0xfeL,
+        0x00L,
+        0xffL
+      ),
+      FpCase(
+        OperandType.F8e8m0fnu,
+        RoundingMode.Rup,
+        true,
+        0xfeL,
+        0x00L,
+        0xfeL
+      ),
+      // Finite-only formats saturate even when sat=false
+      FpCase(
+        OperandType.F6e3m2fn,
+        RoundingMode.Rne,
+        false,
+        0x1fL,
+        0x1fL,
+        0x1fL
+      ),
+      FpCase(
+        OperandType.F6e3m2fn,
+        RoundingMode.Rdn,
+        false,
+        0x2cL,
+        0x0cL,
+        0x20L
+      ),
+      FpCase(
+        OperandType.F6e2m3fn,
+        RoundingMode.Rne,
+        false,
+        0x1fL,
+        0x1fL,
+        0x1fL
+      ),
+      FpCase(
+        OperandType.F6e2m3fn,
+        RoundingMode.Rne,
+        false,
+        0x01L,
+        0x07L,
+        0x08L
+      ),
+      FpCase(
+        OperandType.F4e2m1fn,
+        RoundingMode.Rne,
+        false,
+        0x07L,
+        0x07L,
+        0x07L
+      ),
+      FpCase(OperandType.F4e2m1fn, RoundingMode.Rne, false, 0x01L, 0x01L, 0x02L)
     )
     simulate(new Fpu) { dut =>
       runPipelined(dut, cases)

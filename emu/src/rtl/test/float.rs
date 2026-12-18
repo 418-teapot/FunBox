@@ -94,12 +94,55 @@ const F8E5M2_BOUNDARY: [u32; 26] = [
     0x7d, 0xfd,
 ];
 
-const FORMATS: [(Type, &[u32; 26]); 5] = [
+const F8E8M0FNU_BOUNDARY: [u32; 14] = [
+    0x00, 0x01, 0x02, 0x03, 0x7d, 0x7e, 0x7f, 0x80, 0x81, 0xfb, 0xfc, 0xfd,
+    0xfe, 0xff,
+];
+
+const F8E5M2FNUZ_BOUNDARY: [u32; 24] = [
+    0x00, 0x80, 0x01, 0x81, 0x03, 0x83, 0x04, 0x84, 0x3f, 0xbf, 0x40, 0xc0,
+    0x41, 0xc1, 0x34, 0xb4, 0x70, 0xf0, 0x74, 0xf4, 0x7e, 0xfe, 0x7f, 0xff,
+];
+
+const F8E4M3FN_BOUNDARY: [u32; 26] = [
+    0x00, 0x80, 0x01, 0x81, 0x07, 0x87, 0x08, 0x88, 0x37, 0xb7, 0x38, 0xb8,
+    0x39, 0xb9, 0x18, 0x98, 0x58, 0xd8, 0x5c, 0xdc, 0x60, 0xe0, 0x7e, 0xfe,
+    0x7f, 0xff,
+];
+
+const F8E4M3FNUZ_BOUNDARY: [u32; 24] = [
+    0x00, 0x80, 0x01, 0x81, 0x07, 0x87, 0x08, 0x88, 0x3f, 0xbf, 0x40, 0xc0,
+    0x41, 0xc1, 0x20, 0xa0, 0x58, 0xd8, 0x60, 0xe0, 0x7e, 0xfe, 0x7f, 0xff,
+];
+
+const F6E3M2FN_BOUNDARY: [u32; 22] = [
+    0x00, 0x20, 0x01, 0x21, 0x03, 0x23, 0x04, 0x24, 0x0b, 0x2b, 0x0c, 0x2c,
+    0x0d, 0x2d, 0x02, 0x22, 0x10, 0x30, 0x14, 0x34, 0x1f, 0x3f,
+];
+
+const F6E2M3FN_BOUNDARY: [u32; 20] = [
+    0x00, 0x20, 0x01, 0x21, 0x02, 0x22, 0x07, 0x27, 0x08, 0x28, 0x0c, 0x2c,
+    0x10, 0x30, 0x17, 0x37, 0x18, 0x38, 0x1f, 0x3f,
+];
+
+const F4E2M1FN_BOUNDARY: [u32; 16] = [
+    0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, 0xb, 0xc, 0xd, 0xe,
+    0xf,
+];
+
+const FORMATS: [(Type, &[u32]); 12] = [
     (Type::F32, &F32_BOUNDARY),
     (Type::Tf32, &TF32_BOUNDARY),
     (Type::F16, &F16_BOUNDARY),
     (Type::Bf16, &BF16_BOUNDARY),
+    (Type::F8e8m0fnu, &F8E8M0FNU_BOUNDARY),
     (Type::F8e5m2, &F8E5M2_BOUNDARY),
+    (Type::F8e5m2fnuz, &F8E5M2FNUZ_BOUNDARY),
+    (Type::F8e4m3fn, &F8E4M3FN_BOUNDARY),
+    (Type::F8e4m3fnuz, &F8E4M3FNUZ_BOUNDARY),
+    (Type::F6e3m2fn, &F6E3M2FN_BOUNDARY),
+    (Type::F6e2m3fn, &F6E2M3FN_BOUNDARY),
+    (Type::F4e2m1fn, &F4E2M1FN_BOUNDARY),
 ];
 
 fn make_add(
@@ -163,7 +206,13 @@ fn noise_mask_for(kind: Type, rng: &mut SplitMix64) -> u64 {
         Type::F32 => raw & 0xffff_ffff_0000_0000,
         Type::Tf32 => raw & 0xffff_ffff_0000_1fff,
         Type::F16 | Type::Bf16 => raw & 0xffff_ffff_ffff_0000,
-        Type::F8e5m2 => raw & 0xffff_ffff_ffff_ff00,
+        Type::F8e8m0fnu
+        | Type::F8e5m2
+        | Type::F8e5m2fnuz
+        | Type::F8e4m3fn
+        | Type::F8e4m3fnuz => raw & 0xffff_ffff_ffff_ff00,
+        Type::F6e3m2fn | Type::F6e2m3fn => raw & 0xffff_ffff_ffff_ffc0,
+        Type::F4e2m1fn => raw & 0xffff_ffff_ffff_fff0,
         _ => 0,
     }
 }
@@ -174,14 +223,20 @@ fn imm_noise_for(kind: Type, rng: &mut SplitMix64) -> u32 {
     match kind {
         Type::Tf32 => raw & 0x0000_1fff,
         Type::F16 | Type::Bf16 => raw & 0xffff_0000,
-        Type::F8e5m2 => raw & 0xffff_ff00,
+        Type::F8e8m0fnu
+        | Type::F8e5m2
+        | Type::F8e5m2fnuz
+        | Type::F8e4m3fn
+        | Type::F8e4m3fnuz => raw & 0xffff_ff00,
+        Type::F6e3m2fn | Type::F6e2m3fn => raw & 0xffff_ffc0,
+        Type::F4e2m1fn => raw & 0xffff_fff0,
         _ => 0,
     }
 }
 
 fn run_boundary_matrix_for_format(
     kind: Type,
-    values: &[u32; 26],
+    values: &[u32],
 ) -> Result<(), String> {
     let mut rng = SplitMix64::new(0x55aa_1234_u64 ^ kind.code());
     let mut mem = Memory::new();
@@ -244,7 +299,12 @@ const fn format_layout(kind: Type) -> (u32, u32, u32) {
         Type::Tf32 => (8, 10, 13),
         Type::F16 => (5, 10, 0),
         Type::Bf16 => (8, 7, 0),
-        Type::F8e5m2 => (5, 2, 0),
+        Type::F8e8m0fnu => (8, 0, 0),
+        Type::F8e5m2 | Type::F8e5m2fnuz => (5, 2, 0),
+        Type::F8e4m3fn | Type::F8e4m3fnuz => (4, 3, 0),
+        Type::F6e3m2fn => (3, 2, 0),
+        Type::F6e2m3fn => (2, 3, 0),
+        Type::F4e2m1fn => (2, 1, 0),
         _ => (0, 0, 0),
     }
 }
@@ -262,9 +322,12 @@ fn pack_float_bits(
     } else {
         0
     };
-    (((sign & 1) << (exp_bits + frac_bits)) | (exp << frac_bits) | frac)
-        << shift
-        | noise
+    let sign_part = if kind == Type::F8e8m0fnu {
+        0
+    } else {
+        (sign & 1) << (exp_bits + frac_bits)
+    };
+    ((sign_part | (exp << frac_bits) | frac) << shift) | noise
 }
 
 fn gen_float_bits(kind: Type, rng: &mut SplitMix64) -> u32 {

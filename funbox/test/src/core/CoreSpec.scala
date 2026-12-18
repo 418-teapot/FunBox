@@ -692,11 +692,18 @@ class CoreSpec extends AnyFlatSpec {
         rs2 = 1
       ),
       Encoding.encodeAddi(
-        OperandType.F8e4m3fn,
+        OperandType.Bool,
         rounding = RoundingMode.Rne,
         rd = 1,
         rs1 = 1,
-        imm = 0x38L
+        imm = 1L
+      ),
+      Encoding.encodeAddi(
+        20,
+        rounding = RoundingMode.Rne,
+        rd = 1,
+        rs1 = 1,
+        imm = 1L
       ),
       Encoding.encodeAdd(
         OperandType.F32,
@@ -704,6 +711,108 @@ class CoreSpec extends AnyFlatSpec {
         rd = 9,
         rs1 = 1,
         rs2 = 0
+      ),
+      // New 7 float formats through Core
+      Encoding.encodeAddi(
+        OperandType.F8e8m0fnu,
+        rounding = RoundingMode.Rne,
+        rd = 10,
+        rs1 = 0,
+        imm = 0x7fL
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e8m0fnu,
+        rounding = RoundingMode.Rne,
+        rd = 11,
+        rs1 = 10,
+        imm = 0x7fL
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e5m2fnuz,
+        rounding = RoundingMode.Rdn,
+        rd = 12,
+        rs1 = 0,
+        imm = 0xc0L
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e5m2fnuz,
+        rounding = RoundingMode.Rdn,
+        rd = 12,
+        rs1 = 12,
+        imm = 0x40L
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e4m3fn,
+        rounding = RoundingMode.Rne,
+        rd = 13,
+        rs1 = 0,
+        imm = 0x7eL
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e4m3fn,
+        rounding = RoundingMode.Rne,
+        rd = 14,
+        rs1 = 13,
+        imm = 0x58L
+      ),
+      Encoding.encodeAddi(
+        OperandType.F8e4m3fnuz,
+        rounding = RoundingMode.Rne,
+        rd = 15,
+        rs1 = 0,
+        imm = 0x7fL
+      ),
+      Encoding.encodeAdd(
+        OperandType.F8e4m3fnuz,
+        rounding = RoundingMode.Rne,
+        sat = true,
+        rd = 16,
+        rs1 = 15,
+        rs2 = 15
+      ),
+      Encoding.encodeAddi(
+        OperandType.F6e3m2fn,
+        rounding = RoundingMode.Rne,
+        rd = 17,
+        rs1 = 0,
+        imm = 0x1fL
+      ),
+      Encoding.encodeAdd(
+        OperandType.F6e3m2fn,
+        rounding = RoundingMode.Rne,
+        sat = false,
+        rd = 18,
+        rs1 = 17,
+        rs2 = 17
+      ),
+      Encoding.encodeAddi(
+        OperandType.F6e2m3fn,
+        rounding = RoundingMode.Rne,
+        rd = 19,
+        rs1 = 0,
+        imm = 0x01L
+      ),
+      Encoding.encodeAddi(
+        OperandType.F6e2m3fn,
+        rounding = RoundingMode.Rne,
+        rd = 20,
+        rs1 = 19,
+        imm = 0x07L
+      ),
+      Encoding.encodeAddi(
+        OperandType.F4e2m1fn,
+        rounding = RoundingMode.Rne,
+        rd = 21,
+        rs1 = 0,
+        imm = 0x07L
+      ),
+      Encoding.encodeAdd(
+        OperandType.F4e2m1fn,
+        rounding = RoundingMode.Rne,
+        sat = false,
+        rd = 22,
+        rs1 = 21,
+        rs2 = 21
       )
     )
 
@@ -732,13 +841,29 @@ class CoreSpec extends AnyFlatSpec {
       ExpectedRetire(72L, program(9), wbValid = false, 0, BigInt(0)),
       ExpectedRetire(80L, program(10), wbValid = false, 1, BigInt(0)),
       ExpectedRetire(88L, program(11), wbValid = false, 1, BigInt(0)),
+      ExpectedRetire(96L, program(12), wbValid = false, 1, BigInt(0)),
       ExpectedRetire(
-        96L,
-        program(12),
+        104L,
+        program(13),
         wbValid = true,
         9,
         BigInt("3f800000", 16)
-      )
+      ),
+      // F8e8m0fnu: 0x00 encodes 2^-127, so 0x00 + 0x7f rounds to 0x7f under Rne.
+      ExpectedRetire(112L, program(14), wbValid = true, 10, BigInt("7f", 16)),
+      ExpectedRetire(120L, program(15), wbValid = true, 11, BigInt("80", 16)),
+      ExpectedRetire(128L, program(16), wbValid = true, 12, BigInt("c0", 16)),
+      ExpectedRetire(136L, program(17), wbValid = true, 12, BigInt("00", 16)),
+      ExpectedRetire(144L, program(18), wbValid = true, 13, BigInt("7e", 16)),
+      ExpectedRetire(152L, program(19), wbValid = true, 14, BigInt("7e", 16)),
+      ExpectedRetire(160L, program(20), wbValid = true, 15, BigInt("7f", 16)),
+      ExpectedRetire(168L, program(21), wbValid = true, 16, BigInt("7f", 16)),
+      ExpectedRetire(176L, program(22), wbValid = true, 17, BigInt("1f", 16)),
+      ExpectedRetire(184L, program(23), wbValid = true, 18, BigInt("1f", 16)),
+      ExpectedRetire(192L, program(24), wbValid = true, 19, BigInt("01", 16)),
+      ExpectedRetire(200L, program(25), wbValid = true, 20, BigInt("08", 16)),
+      ExpectedRetire(208L, program(26), wbValid = true, 21, BigInt("07", 16)),
+      ExpectedRetire(216L, program(27), wbValid = true, 22, BigInt("07", 16))
     )
 
     simulate(new Core) { dut =>

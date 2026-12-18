@@ -64,3 +64,39 @@ add.gpr.f8e5m2.rne     r37, r3,  0x81
 add.gpr.f8e5m2.rne.sat r38, r4,  r4
 add.gpr.f8e5m2.rdn     r39, r1,  0xbc
 add.gpr.f8e5m2.rne     r40, r0,  0x3c
+
+add.gpr.u64            r1,  r62, 0x00000000
+add.gpr.u64            r2,  r62, 0x00000001
+add.gpr.u64            r3,  r0,  0xfe
+add.gpr.f8e8m0fnu.rne  r41, r1,  r2
+add.gpr.f8e8m0fnu.rtz  r42, r1,  0xdeadbe01
+add.gpr.f8e8m0fnu.rup  r43, r1,  0x02
+add.gpr.f8e8m0fnu.rne  r44, r3,  r3
+add.gpr.f8e8m0fnu.rne.sat r45, r3, r3
+
+add.gpr.u64            r1,  r62, 0x000000c0
+add.gpr.u64            r2,  r62, 0x00000040
+add.gpr.u64            r3,  r0,  0x7f
+add.gpr.f8e5m2fnuz.rdn r46, r1,  r2
+add.gpr.f8e5m2fnuz.rne r47, r3,  r3
+add.gpr.f8e5m2fnuz.rne.sat r48, r3, r3
+
+add.gpr.u64            r1,  r62, 0x0000007e
+add.gpr.u64            r2,  r62, 0x00000058
+add.gpr.f8e4m3fn.rne   r49, r1,  r2
+add.gpr.f8e4m3fn.rmm   r50, r1,  0xdeadbe58
+add.gpr.f8e4m3fn.rmm.sat r51, r1, 0x58
+add.gpr.f8e4m3fn.rtz   r52, r1,  0x60
+
+add.gpr.u64            r1,  r62, 0x000000c0
+add.gpr.u64            r2,  r62, 0x0000007f
+add.gpr.f8e4m3fnuz.rdn r53, r1,  0x40
+add.gpr.f8e4m3fnuz.rne r54, r2,  r2
+add.gpr.f8e4m3fnuz.rne.sat r55, r2, r2
+
+add.gpr.u64            r1,  r62, 0x0000001f
+add.gpr.f6e3m2fn.rne   r56, r1,  r1
+add.gpr.u64            r1,  r62, 0x00000001
+add.gpr.f6e2m3fn.rne   r57, r1,  0x07
+add.gpr.u64            r1,  r62, 0x00000007
+add.gpr.f4e2m1fn.rne   r58, r1,  r1

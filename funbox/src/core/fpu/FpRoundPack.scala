@@ -10,64 +10,62 @@ class FpRoundPackIO extends Bundle {
   val result = Output(UInt(IsaConstants.Xlen.W))
 }
 
-/** Combinational Stage 4: IEEE-754 rounding, saturation, and 64-bit packing. */
+/** Combinational Stage 4: rounding, saturation, and 64-bit packing. */
 class FpRoundPack extends Module {
   val io = IO(new FpRoundPackIO)
 
-  private val specs = FpFormatTable.specs
+  private val hasInf = FpFormatTable.attrBit(io.in.fmtOH)(_.hasInf)
+  private val hasNaN = FpFormatTable.attrBit(io.in.fmtOH)(_.hasNaN)
+  private val hasNegZero = FpFormatTable.attrBit(io.in.fmtOH)(_.hasNegZero)
+  private val maxExpFracAllOnesIsNaN =
+    FpFormatTable.attrBit(io.in.fmtOH)(_.maxExpFracAllOnesIsNaN)
 
-  private val maxRawExp = Mux1H(io.in.fmtOH, specs.map(_.maxRawExp.S(11.W)))
+  private val maxRawExp =
+    FpFormatTable.constByFmt(io.in.fmtOH, 11)(s => BigInt(s.maxRawExp)).asSInt
   private val canonicalNaN =
-    Mux1H(io.in.fmtOH, specs.map(_.canonicalNaN.U(32.W)))
-  private val maxFinite = Mux1H(io.in.fmtOH, specs.map(_.maxFinite.U(32.W)))
-  private val infMag = Mux1H(io.in.fmtOH, specs.map(_.infMag.U(32.W)))
-  private val signBitMask = Mux1H(io.in.fmtOH, specs.map(_.signBitMask.U(32.W)))
+    FpFormatTable.constByFmt(io.in.fmtOH, 32)(_.canonicalNaN)
+  private val maxFinite =
+    FpFormatTable.constByFmt(io.in.fmtOH, 32)(_.maxFinite)
+  private val infMag =
+    FpFormatTable.constByFmt(io.in.fmtOH, 32)(_.infMag)
+  private val signBitMask =
+    FpFormatTable.constByFmt(io.in.fmtOH, 32)(_.signBitMask)
 
-  private val isSubnormalPre = !io.in.extSig(26)
-  private val preRoundSig = io.in.extSig
+  private val isSubnormalPre = !io.in.sig24(23)
+  private val truncSig24 = io.in.sig24
 
-  private val roundParams = specs.map { s =>
-    val dropBits = 26 - s.fracBits
-    val stepBit = 23 - s.fracBits
-    val lsb = preRoundSig(dropBits)
-    val guard = preRoundSig(dropBits - 1)
-    val sticky = preRoundSig(dropBits - 2, 0) =/= 0.U
-    val fracAllOnes =
-      if (s.fracBits > 0) preRoundSig(25, dropBits).andR else true.B
-    val step25 = (1.U(25.W) << stepBit)(24, 0)
-    (lsb, guard, sticky, fracAllOnes, step25)
-  }
+  private val step25 =
+    FpFormatTable.constByFmt(io.in.fmtOH, 25)(s =>
+      BigInt(1) << (23 - s.fracBits)
+    )
 
-  private val lsb = Mux1H(io.in.fmtOH, roundParams.map(_._1))
-  private val guard = Mux1H(io.in.fmtOH, roundParams.map(_._2))
-  private val sticky = Mux1H(io.in.fmtOH, roundParams.map(_._3))
-  private val fracAllOnes = Mux1H(io.in.fmtOH, roundParams.map(_._4))
-  private val step25 = Mux1H(io.in.fmtOH, roundParams.map(_._5))
-
-  private val inexact = guard || sticky
+  private val inexact = io.in.guard || io.in.sticky
   private val roundUp = MuxLookup(io.in.rounding, false.B)(
     Seq(
-      RoundingMode.Rne.U -> (guard && (sticky || lsb)),
+      RoundingMode.Rne.U -> (io.in.guard && (io.in.sticky || io.in.lsb)),
       RoundingMode.Rtz.U -> false.B,
       RoundingMode.Rdn.U -> (io.in.sign && inexact),
       RoundingMode.Rup.U -> (!io.in.sign && inexact),
-      RoundingMode.Rmm.U -> guard
+      RoundingMode.Rmm.U -> io.in.guard
     )
   )
 
-  private val truncSig24 = preRoundSig(26, 3)
   private val sigPlusOne = Cat(0.U(1.W), truncSig24) + step25
   private val roundedSig25 =
     Mux(roundUp, sigPlusOne, Cat(0.U(1.W), truncSig24))
 
-  private val normCarry = !isSubnormalPre && roundUp && fracAllOnes
-  private val subUpgraded = isSubnormalPre && roundUp && fracAllOnes
+  private val normCarry = !isSubnormalPre && roundUp && io.in.fracAllOnes
+  private val subUpgraded = isSubnormalPre && roundUp && io.in.fracAllOnes
 
   private val expGtMax = io.in.exp > maxRawExp
   private val expEqMax = io.in.exp === maxRawExp
+  private val overflowAtMax =
+    normCarry ||
+      (maxExpFracAllOnesIsNaN &&
+        (io.in.fracAllOnes || (io.in.fracMaxMinusOne && roundUp)))
   private val overflow =
     !io.in.isZero && !io.in.isInf && !io.in.isNaN && !isSubnormalPre &&
-      (expGtMax || (expEqMax && normCarry))
+      (expGtMax || (expEqMax && overflowAtMax))
 
   private val biasedExpPlus1 = io.in.exp + 1.S(11.W)
   private val encExpSInt = Mux(
@@ -76,20 +74,34 @@ class FpRoundPack extends Module {
     Mux(normCarry, biasedExpPlus1, io.in.exp)
   )
 
-  private val finiteWord = Mux1H(
-    io.in.fmtOH,
-    specs.map { s =>
-      val encExp = encExpSInt.asUInt(s.expBits - 1, 0)
-      val encFrac = roundedSig25(22, 23 - s.fracBits)
-      val packedBits = Cat(io.in.sign, encExp, encFrac)
-      val shifted =
-        if (s.shift > 0) Cat(packedBits, 0.U(s.shift.W)) else packedBits
-      val padWidth = 32 - s.totalBits - s.shift
-      if (padWidth > 0) Cat(0.U(padWidth.W), shifted) else shifted
-    }
-  )
+  private val finiteWord = FpFormatTable.mux1HGrouped(io.in.fmtOH)(s =>
+    (s.totalBits, s.expBits, s.fracBits, s.shift, s.hasSign)
+  ) { s =>
+    val encExp = encExpSInt.asUInt(s.expBits - 1, 0)
+    val magBits =
+      if (s.fracBits > 0) Cat(encExp, roundedSig25(22, 23 - s.fracBits))
+      else encExp
+    val packedBits = if (s.hasSign) Cat(io.in.sign, magBits) else magBits
+    val shifted =
+      if (s.shift > 0) Cat(packedBits, 0.U(s.shift.W)) else packedBits
+    val padWidth = 32 - s.totalBits - s.shift
+    if (padWidth > 0) Cat(0.U(padWidth.W), shifted) else shifted
+  }
 
+  // Only formats without negative zero need explicit zero clamping on subnormal
+  // underflow; formats with signed zero already encode `signBit` in `finiteWord`.
+  private val preRoundFracZeroNoNegZero =
+    FpFormatTable.mux1HGroupedOpt(io.in.fmtOH, false.B)(s =>
+      if (!s.hasNegZero && s.hasSubnormal && s.fracBits > 0) Some(s.fracBits)
+      else None
+    )(s => truncSig24(22, 23 - s.fracBits) === 0.U)
+  private val underflowToZero =
+    isSubnormalPre && !roundUp && preRoundFracZeroNoNegZero
+
+  // Precompute special-case and overflow outputs in parallel with rounding so
+  // `sat` and `roundToInf` do not sit behind `overflow`.
   private val signBit = Mux(io.in.sign, signBitMask, 0.U(32.W))
+  private val zeroResult = Mux(hasNegZero, signBit, 0.U(32.W))
   private val roundToInf = MuxLookup(io.in.rounding, false.B)(
     Seq(
       RoundingMode.Rne.U -> true.B,
@@ -99,21 +111,19 @@ class FpRoundPack extends Module {
       RoundingMode.Rmm.U -> true.B
     )
   )
-  private val overflowClampMax = overflow && (io.in.sat || !roundToInf)
-  private val overflowMakeInf = overflow && !io.in.sat && roundToInf
-
-  private val res32 = Mux(
+  private val isSpecial = io.in.isNaN || io.in.isInf || io.in.isZero
+  private val specialWord = Mux(
     io.in.isNaN,
     canonicalNaN,
-    Mux(
-      io.in.isInf || overflowMakeInf,
-      signBit | infMag,
-      Mux(
-        overflowClampMax,
-        signBit | maxFinite,
-        Mux(io.in.isZero, signBit, finiteWord)
-      )
-    )
+    Mux(io.in.isInf, signBit | infMag, zeroResult)
   )
+  private val overflowWord = Mux(
+    !hasNaN || io.in.sat || !roundToInf,
+    signBit | maxFinite,
+    Mux(hasInf, signBit | infMag, canonicalNaN)
+  )
+  private val normalWord = Mux(underflowToZero, 0.U(32.W), finiteWord)
+  private val res32 =
+    Mux(isSpecial, specialWord, Mux(overflow, overflowWord, normalWord))
   io.result := Cat(0.U(32.W), res32)
 }
