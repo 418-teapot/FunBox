@@ -130,12 +130,20 @@ impl Drop for VcdSession<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct PredObserved {
+    valid: bool,
+    addr: usize,
+    data: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct RetireObserved {
     pc: u64,
     word: u64,
     wb_valid: bool,
     wb_addr: usize,
     wb_data: u64,
+    pred_wb: PredObserved,
     mem_valid: bool,
     mem_is_write: bool,
     mem_space_code: u64,
@@ -153,6 +161,11 @@ impl RetireObserved {
             wb_valid: core.io_retire_wbValid != 0,
             wb_addr: usize::from(core.io_retire_wbAddr),
             wb_data: core.io_retire_wbData,
+            pred_wb: PredObserved {
+                valid: core.io_retire_predWbValid != 0,
+                addr: usize::from(core.io_retire_predWbAddr),
+                data: core.io_retire_predWbData != 0,
+            },
             mem_valid: core.io_retire_memValid != 0,
             mem_is_write: core.io_retire_memIsWrite != 0,
             mem_space_code: u64::from(core.io_retire_memSpace),
@@ -164,19 +177,39 @@ impl RetireObserved {
     }
 
     fn to_writeback(self, step: usize) -> Result<Option<Writeback>, String> {
-        if !self.wb_valid {
-            return Ok(None);
-        }
-        if self.wb_addr >= GPR_COUNT {
+        if self.wb_valid && self.pred_wb.valid {
             return Err(format!(
-                "step {step}: invalid RTL writeback register r{}",
-                self.wb_addr
+                "step {step}: simultaneous RTL GPR (r{}) and predicate (p{}) writeback",
+                self.wb_addr, self.pred_wb.addr
             ));
         }
-        Ok(Some(Writeback::Gpr {
-            register: self.wb_addr,
-            value: self.wb_data,
-        }))
+        if self.wb_valid {
+            if self.wb_addr >= GPR_COUNT {
+                return Err(format!(
+                    "step {step}: invalid RTL writeback register r{}",
+                    self.wb_addr
+                ));
+            }
+            return Ok(Some(Writeback::Gpr {
+                register: self.wb_addr,
+                value: self.wb_data,
+            }));
+        }
+        if self.pred_wb.valid {
+            if self.pred_wb.addr >= PREDICATE_COUNT
+                || self.pred_wb.addr == PREDICATE_TRUE
+            {
+                return Err(format!(
+                    "step {step}: invalid RTL predicate writeback register p{}",
+                    self.pred_wb.addr
+                ));
+            }
+            return Ok(Some(Writeback::Predicate {
+                register: self.pred_wb.addr,
+                value: self.pred_wb.data,
+            }));
+        }
+        Ok(None)
     }
 
     fn to_memory_access(
@@ -547,7 +580,7 @@ where
     let mut imem = ChannelState::new(config.delay);
     let mut dmem = ChannelState::new(config.delay);
     let mut shadow_regs = [0_u64; GPR_COUNT];
-    let shadow_preds = reset_predicates();
+    let mut shadow_preds = reset_predicates();
     let mut retired_count = 0_usize;
     let mut cycles = 0_usize;
     let max_cycles = config.max_cycles.unwrap_or_else(|| {
@@ -570,6 +603,12 @@ where
                 && observed.wb_addr < GPR_COUNT
             {
                 shadow_regs[observed.wb_addr] = observed.wb_data;
+            }
+            if observed.pred_wb.valid
+                && observed.pred_wb.addr != PREDICATE_TRUE
+                && observed.pred_wb.addr < PREDICATE_COUNT
+            {
+                shadow_preds[observed.pred_wb.addr] = observed.pred_wb.data;
             }
             retired_count += 1;
         }
@@ -672,8 +711,22 @@ fn compare_writeback(
     obs: RetireObserved,
     exp: &Step,
 ) -> Result<(), String> {
+    if obs.wb_valid && obs.pred_wb.valid {
+        return Err(format!(
+            "{prefix}: simultaneous GPR (r{}) and predicate (p{}) writeback on RTL",
+            obs.wb_addr, obs.pred_wb.addr
+        ));
+    }
     match exp.writeback {
         Some(Writeback::Gpr { register, value }) => {
+            if obs.pred_wb.valid {
+                return Err(format!(
+                    "{prefix}: writeback kind mismatch: RTL wrote p{} = {} != ISS r{register} = 0x{}",
+                    obs.pred_wb.addr,
+                    obs.pred_wb.data,
+                    hex(value)
+                ));
+            }
             if !obs.wb_valid {
                 return Err(format!(
                     "{prefix}: wbValid mismatch: RTL=false != ISS=true (r{register} = 0x{})",
@@ -695,9 +748,30 @@ fn compare_writeback(
             }
         }
         Some(Writeback::Predicate { register, value }) => {
-            return Err(format!(
-                "{prefix}: predicate writeback (p{register} = {value}) is not supported by RTL"
-            ));
+            if obs.wb_valid {
+                return Err(format!(
+                    "{prefix}: writeback kind mismatch: RTL wrote r{} = 0x{} != ISS p{register} = {value}",
+                    obs.wb_addr,
+                    hex(obs.wb_data)
+                ));
+            }
+            if !obs.pred_wb.valid {
+                return Err(format!(
+                    "{prefix}: predWbValid mismatch: RTL=false != ISS=true (p{register} = {value})"
+                ));
+            }
+            if obs.pred_wb.addr != register {
+                return Err(format!(
+                    "{prefix}: predWbAddr mismatch: RTL=p{} != ISS=p{register}",
+                    obs.pred_wb.addr
+                ));
+            }
+            if obs.pred_wb.data != value {
+                return Err(format!(
+                    "{prefix}: predWbData mismatch: RTL={} != ISS={value}",
+                    obs.pred_wb.data
+                ));
+            }
         }
         None => {
             if obs.wb_valid {
@@ -705,6 +779,12 @@ fn compare_writeback(
                     "{prefix}: wbValid mismatch: RTL=true (r{} = 0x{}) != ISS=false",
                     obs.wb_addr,
                     hex(obs.wb_data)
+                ));
+            }
+            if obs.pred_wb.valid {
+                return Err(format!(
+                    "{prefix}: predWbValid mismatch: RTL=true (p{} = {}) != ISS=false",
+                    obs.pred_wb.addr, obs.pred_wb.data
                 ));
             }
         }

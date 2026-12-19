@@ -447,7 +447,6 @@ fn add(
     Err(ExecuteError::UnsupportedType(kind))
 }
 
-/// Compares two operands of `kind` under `cond`.
 fn cmp(
     kind: Type,
     cond: Condition,

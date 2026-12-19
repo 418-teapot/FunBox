@@ -31,6 +31,9 @@ enum ScriptedPoll {
         wb_valid: bool,
         wb_addr: u8,
         wb_data: u64,
+        pred_wb_valid: bool,
+        pred_wb_addr: u8,
+        pred_wb_data: bool,
         mem_valid: bool,
         mem_is_write: bool,
         mem_space_code: u8,
@@ -134,6 +137,9 @@ impl ScriptedTransport {
                 wb_valid,
                 wb_addr,
                 wb_data,
+                pred_wb_valid,
+                pred_wb_addr,
+                pred_wb_data,
                 mem_valid,
                 mem_is_write,
                 mem_space_code,
@@ -153,7 +159,12 @@ impl ScriptedTransport {
                         | ((mem_space_code & 0x07) << 3)
                         | (mem_width_code & 0x03),
                 );
-                p.push(mem_cache_code & 0x07);
+                p.push(
+                    (u8::from(pred_wb_valid) << 7)
+                        | ((pred_wb_addr & 0x07) << 4)
+                        | (u8::from(pred_wb_data) << 3)
+                        | (mem_cache_code & 0x07),
+                );
                 p.extend_from_slice(&mem_addr.to_le_bytes());
                 p.extend_from_slice(&mem_value.to_le_bytes());
                 self.push_rsp(RSP_EV_RETIRE, &p);
@@ -213,11 +224,21 @@ fn build_iss_script(
                 },
             });
         }
-        let (wb_valid, wb_addr, wb_data) = match step.writeback {
+        let (
+            wb_valid,
+            wb_addr,
+            wb_data,
+            pred_wb_valid,
+            pred_wb_addr,
+            pred_wb_data,
+        ) = match step.writeback {
             Some(Writeback::Gpr { register, value }) => {
-                (true, code_u8(register as u64), value)
+                (true, code_u8(register as u64), value, false, 0, false)
             }
-            Some(Writeback::Predicate { .. }) | None => (false, 0, 0),
+            Some(Writeback::Predicate { register, value }) => {
+                (false, 0, 0, true, code_u8(register as u64), value)
+            }
+            None => (false, 0, 0, false, 0, false),
         };
         let (
             mem_valid,
@@ -244,6 +265,9 @@ fn build_iss_script(
             wb_valid,
             wb_addr,
             wb_data,
+            pred_wb_valid,
+            pred_wb_addr,
+            pred_wb_data,
             mem_valid,
             mem_is_write,
             mem_space_code,
@@ -376,4 +400,65 @@ fn diff_program_passes_and_reports_register_and_memory_mismatches() {
         .err()
         .unwrap_or_default();
     assert!(err.contains("timed out at step 0"));
+}
+
+#[test]
+fn diff_and_run_program_support_predicate_writebacks_and_diagnostics() {
+    let mut mem = Memory::new();
+    assert!(mem.load(AddressSpace::Global, 0x100, &[0; 8]).is_ok());
+    let src = "\
+        r1 = add r0, 0x10 : s64\n\
+        p0 = cmp.gt r1, 0x0 : s64\n\
+        p1 = cmp.lt r1, 0x0 : s64\n\
+        pt = cmp.eq r1, 0x0 : s64\n\
+        @p0 global[r0+0x100] = store.wb r1 : u64\n\
+        @p1 r2 = load.ca global[r0+0x100] : u64\n";
+    let (insts, polls) = build_iss_script(src, &mem);
+
+    let mut client = Client::new(ScriptedTransport::new(polls.clone()));
+    let run_res = run_program(&mut client, &insts, mem.clone())
+        .unwrap_or_else(|e| unreachable!("run should pass: {e}"));
+    let jsonl = serialize_jsonl(&run_res.trace)
+        .unwrap_or_else(|e| unreachable!("serialize failed: {e}"));
+    let lines: Vec<&str> = jsonl.lines().collect();
+    assert_eq!(lines.len(), 7);
+    assert!(lines[1].contains(r#""writes":{"p0":"true"}"#));
+    assert!(lines[2].contains(r#""writes":{"p1":"false"}"#));
+    assert!(lines[6].contains(
+        r#""preds":[true,false,false,false,false,false,false,true]"#
+    ));
+
+    let mut client = Client::new(ScriptedTransport::new(polls.clone()));
+    let diff_res = diff_program(&mut client, &insts, mem.clone())
+        .unwrap_or_else(|e| unreachable!("diff should pass: {e}"));
+    assert!(diff_res.preds[0]);
+    assert!(!diff_res.preds[1]);
+    assert!(diff_res.preds[7]);
+
+    for (expected_err, bad_data, bad_addr, bad_valid) in [
+        ("predWbData mismatch", false, 0, true),
+        ("predWbAddr mismatch", true, 3, true),
+        ("predWbValid mismatch", true, 0, false),
+    ] {
+        let mut bad_polls = polls.clone();
+        for ev in &mut bad_polls {
+            if let ScriptedPoll::Retire {
+                pc: 8,
+                pred_wb_data,
+                pred_wb_addr,
+                pred_wb_valid,
+                ..
+            } = ev
+            {
+                *pred_wb_data = bad_data;
+                *pred_wb_addr = bad_addr;
+                *pred_wb_valid = bad_valid;
+            }
+        }
+        let mut client = Client::new(ScriptedTransport::new(bad_polls));
+        let err = diff_program(&mut client, &insts, mem.clone())
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains(expected_err), "unexpected err: {err}");
+    }
 }

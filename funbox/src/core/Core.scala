@@ -32,6 +32,8 @@ class Core extends Module {
   private val rs2DataReg = RegInit(0.U(IsaConstants.Xlen.W))
   private val wbValidReg = RegInit(false.B)
   private val wbDataReg = RegInit(0.U(IsaConstants.Xlen.W))
+  private val predWbValidReg = RegInit(false.B)
+  private val predWbDataReg = RegInit(false.B)
   private val memValidReg = RegInit(false.B)
   private val memAddrReg = RegInit(0.U(IsaConstants.Xlen.W))
   private val memValueReg = RegInit(0.U(IsaConstants.Xlen.W))
@@ -52,12 +54,14 @@ class Core extends Module {
   regFile.io.waddr := decReg.rd
   regFile.io.wdata := wbDataReg
   regFile.io.predRaddr := decReg.mem.pred
-  regFile.io.predWen := false.B
-  regFile.io.predWaddr := 0.U
-  regFile.io.predWdata := false.B
+  regFile.io.predWen := (state === State.sRetire) && predWbValidReg
+  regFile.io.predWaddr := decReg.pd
+  regFile.io.predWdata := predWbDataReg
 
   alu.io.opType := decReg.opType
   alu.io.sat := decReg.sat
+  alu.io.isCmp := decReg.isCmp
+  alu.io.cond := decReg.cond
   alu.io.rs1Data := rs1DataReg
   alu.io.rs2Data := rs2DataReg
 
@@ -95,6 +99,9 @@ class Core extends Module {
   io.retire.wbValid := wbValidReg
   io.retire.wbAddr := decReg.rd
   io.retire.wbData := wbDataReg
+  io.retire.predWbValid := predWbValidReg
+  io.retire.predWbAddr := Mux(predWbValidReg, decReg.pd, 0.U)
+  io.retire.predWbData := predWbDataReg
   io.retire.memValid := memValidReg
   io.retire.memIsWrite := decReg.mem.isStore
   io.retire.memSpace := decReg.mem.space
@@ -139,9 +146,12 @@ class Core extends Module {
           state := State.sFpWait
         }
       }.otherwise {
+        val isAlu = decReg.func === FuncType.Alu
         memValidReg := false.B
-        wbValidReg := (decReg.func === FuncType.Alu) && decReg.wbEn
-        wbDataReg := Mux(decReg.func === FuncType.Alu, alu.io.result, 0.U)
+        wbValidReg := isAlu && !decReg.isCmp && decReg.wbEn
+        wbDataReg := Mux(isAlu, alu.io.result, 0.U)
+        predWbValidReg := isAlu && decReg.isCmp && decReg.predWbEn
+        predWbDataReg := isAlu && decReg.isCmp && decReg.predWbEn && alu.io.cmpResult
         state := State.sRetire
       }
     }
@@ -149,6 +159,8 @@ class Core extends Module {
       when(fpu.io.resp.valid) {
         wbValidReg := decReg.wbEn
         wbDataReg := fpu.io.resp.bits
+        predWbValidReg := false.B
+        predWbDataReg := false.B
         state := State.sRetire
       }
     }
@@ -159,6 +171,8 @@ class Core extends Module {
     }
     is(State.sMemWait) {
       when(io.dmem.resp.valid) {
+        predWbValidReg := false.B
+        predWbDataReg := false.B
         when(!decReg.mem.isStore) {
           memValueReg := lsu.io.loadRaw
           wbDataReg := lsu.io.loadData

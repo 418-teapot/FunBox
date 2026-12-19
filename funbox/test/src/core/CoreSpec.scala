@@ -12,6 +12,9 @@ class CoreSpec extends AnyFlatSpec {
       wbValid: Boolean,
       wbAddr: Int,
       wbData: BigInt,
+      predWbValid: Boolean = false,
+      predWbAddr: Int = 0,
+      predWbData: Boolean = false,
       memValid: Boolean = false,
       memIsWrite: Boolean = false,
       memSpace: Int = 0,
@@ -132,6 +135,9 @@ class CoreSpec extends AnyFlatSpec {
               wbValid = dut.io.retire.wbValid.peek().litToBoolean,
               wbAddr = dut.io.retire.wbAddr.peek().litValue.toInt,
               wbData = dut.io.retire.wbData.peek().litValue,
+              predWbValid = dut.io.retire.predWbValid.peek().litToBoolean,
+              predWbAddr = dut.io.retire.predWbAddr.peek().litValue.toInt,
+              predWbData = dut.io.retire.predWbData.peek().litToBoolean,
               memValid = dut.io.retire.memValid.peek().litToBoolean,
               memIsWrite = dut.io.retire.memIsWrite.peek().litToBoolean,
               memSpace = dut.io.retire.memSpace.peek().litValue.toInt,
@@ -887,6 +893,164 @@ class CoreSpec extends AnyFlatSpec {
           assert(a.wbData == e.wbData)
         }
       }
+    }
+  }
+
+  it should "execute integer cmp/cmpi into p0..p6, ignore writes to pt and invalid cond, and gate load/store" in {
+    val program = Seq(
+      Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 10L),
+      Encoding
+        .encodeAddi(OperandType.S64, rd = 2, rs1 = 0, imm = 0xfffffffbL),
+      Encoding.encodeAddi(OperandType.U64, rd = 3, rs1 = 0, imm = 0x100L),
+      Encoding.encodeCmp(
+        OperandType.S64,
+        Condition.Ogt,
+        pd = 0,
+        rs1 = 1,
+        rs2 = 2
+      ),
+      Encoding.encodeCmp(
+        OperandType.U64,
+        Condition.Ogt,
+        pd = 1,
+        rs1 = 1,
+        rs2 = 2
+      ),
+      Encoding.encodeCmpi(
+        OperandType.S64,
+        Condition.Oeq,
+        pd = 2,
+        rs1 = 2,
+        imm = 0xfffffffbL
+      ),
+      Encoding
+        .encodeCmpi(OperandType.U32, Condition.Olt, pd = 3, rs1 = 1, imm = 10L),
+      Encoding
+        .encodeCmpi(OperandType.U16, Condition.Ole, pd = 4, rs1 = 1, imm = 10L),
+      Encoding.encodeCmp(
+        OperandType.S8,
+        Condition.One,
+        pd = 5,
+        rs1 = 2,
+        rs2 = 1
+      ),
+      Encoding
+        .encodeCmpi(OperandType.U8, Condition.Oge, pd = 6, rs1 = 1, imm = 0L),
+      Encoding.encodeCmp(
+        OperandType.S64,
+        Condition.Oeq,
+        pd = IsaConstants.PredTrue,
+        rs1 = 1,
+        rs2 = 2
+      ),
+      Encoding.encodeCmp(
+        OperandType.S64,
+        Condition.Ord,
+        pd = 0,
+        rs1 = 1,
+        rs2 = 2
+      ),
+      Encoding.encodeStore(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Wb,
+        pred = 0,
+        base = 3,
+        rs = 1,
+        offset = 0
+      ),
+      Encoding.encodeStore(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Wb,
+        pred = 1,
+        base = 3,
+        rs = 2,
+        offset = 8
+      ),
+      Encoding.encodeLoad(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Ca,
+        pred = 2,
+        rd = 4,
+        base = 3,
+        ext = Extension.Zero,
+        offset = 0
+      ),
+      Encoding.encodeLoad(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Ca,
+        pred = 3,
+        rd = 4,
+        base = 3,
+        ext = Extension.Zero,
+        offset = 8
+      ),
+      Encoding.encodeLoad(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Ca,
+        pred = IsaConstants.PredTrue,
+        rd = 5,
+        base = 3,
+        ext = Extension.Zero,
+        offset = 0
+      )
+    )
+
+    simulate(new Core) { dut =>
+      val (actual, finalMem) = runProgram(dut, program)
+      assert(actual.length == program.length)
+
+      for (idx <- Seq(0, 1, 2, 12, 13, 14, 15, 16)) {
+        assert(!actual(idx).predWbValid, s"step $idx should not write pred")
+      }
+
+      val expectedPreds = Seq(
+        (3, 0, true),
+        (4, 1, false),
+        (5, 2, true),
+        (6, 3, false),
+        (7, 4, true),
+        (8, 5, true),
+        (9, 6, true)
+      )
+      expectedPreds.foreach { case (step, pd, value) =>
+        val r = actual(step)
+        assert(!r.wbValid)
+        assert(!r.memValid)
+        assert(r.predWbValid)
+        assert(r.predWbAddr == pd)
+        assert(r.predWbData == value)
+      }
+
+      assert(
+        !actual(10).wbValid && !actual(10).predWbValid && !actual(10).memValid
+      )
+      assert(
+        !actual(11).wbValid && !actual(11).predWbValid && !actual(11).memValid
+      )
+
+      assert(
+        actual(12).memValid && actual(12).memIsWrite && actual(
+          12
+        ).memAddr == 0x100L
+      )
+      assert(!actual(13).memValid && !finalMem.contains(0x108L))
+
+      assert(
+        actual(14).memValid && actual(14).wbValid && actual(
+          14
+        ).wbAddr == 4 && actual(14).wbData == 10
+      )
+      assert(!actual(15).memValid && !actual(15).wbValid)
+      assert(
+        actual(16).memValid && actual(16).wbValid && actual(
+          16
+        ).wbAddr == 5 && actual(16).wbData == 10
+      )
     }
   }
 }

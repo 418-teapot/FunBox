@@ -237,56 +237,47 @@ mod test {
     fn step_serializes_gpr_and_predicate_writebacks() -> Result<(), String> {
         let inst = cmp(Type::U64, Condition::Oeq, 0, 1, 2)
             .map_err(|err| err.to_string())?;
-        let line_true = TraceLine::step(
-            0,
-            0,
-            0,
-            &inst,
-            Some(Writeback::Predicate {
-                register: 0,
-                value: true,
-            }),
-            None,
-        );
-        let line_false = TraceLine::step(
-            1,
-            8,
-            8,
-            &inst,
-            Some(Writeback::Predicate {
-                register: 6,
-                value: false,
-            }),
-            None,
-        );
-        let line_gpr = TraceLine::step(
-            2,
-            16,
-            16,
-            &inst,
-            Some(Writeback::Gpr {
-                register: 3,
-                value: 0x2a,
-            }),
-            None,
-        );
+        let cases = [
+            (
+                Writeback::Predicate {
+                    register: 0,
+                    value: true,
+                },
+                r#""writes":{"p0":"true"}"#,
+            ),
+            (
+                Writeback::Predicate {
+                    register: 6,
+                    value: false,
+                },
+                r#""writes":{"p6":"false"}"#,
+            ),
+            (
+                Writeback::Gpr {
+                    register: 3,
+                    value: 0x2a,
+                },
+                r#""writes":{"r3":"000000000000002a"}"#,
+            ),
+        ];
 
-        let jsonl = serialize_jsonl(&[line_true, line_false, line_gpr])?;
-        let mut lines = jsonl.lines();
-        assert!(
-            lines
-                .next()
-                .is_some_and(|line| line.contains(r#""writes":{"p0":"true"}"#))
-        );
-        assert!(
-            lines
-                .next()
-                .is_some_and(|line| line.contains(r#""writes":{"p6":"false"}"#))
-        );
-        assert!(lines.next().is_some_and(|line| {
-            line.contains(r#""writes":{"r3":"000000000000002a"}"#)
-        }));
-        assert!(lines.next().is_none());
+        let trace: Vec<TraceLine> = cases
+            .iter()
+            .enumerate()
+            .map(|(step, (wb, _))| {
+                let offset = step * 8;
+                let pc =
+                    u64::try_from(offset).map_err(|err| err.to_string())?;
+                Ok(TraceLine::step(step, offset, pc, &inst, Some(*wb), None))
+            })
+            .collect::<Result<_, String>>()?;
+
+        let jsonl = serialize_jsonl(&trace)?;
+        let lines: Vec<&str> = jsonl.lines().collect();
+        assert_eq!(lines.len(), cases.len());
+        for (line, (_, expected)) in lines.iter().zip(cases.iter()) {
+            assert!(line.contains(expected), "unexpected line: {line}");
+        }
         Ok(())
     }
 }

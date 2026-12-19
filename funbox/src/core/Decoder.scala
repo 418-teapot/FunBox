@@ -30,12 +30,16 @@ class DecodedInst extends Bundle {
   val opType = UInt(Format.RR.Type.width.W)
   val rounding = UInt(Format.RR.Rounding.width.W)
   val sat = Bool()
+  val isCmp = Bool()
+  val cond = UInt(Format.CmpRR.Cond.width.W)
+  val pd = UInt(IsaConstants.PredAddrWidth.W)
   val useImm = Bool()
   val imm = UInt(Format.RI.Imm.width.W)
   val rs1 = UInt(IsaConstants.GprAddrWidth.W)
   val rs2 = UInt(IsaConstants.GprAddrWidth.W)
   val rd = UInt(IsaConstants.GprAddrWidth.W)
   val wbEn = Bool()
+  val predWbEn = Bool()
   val mem = new MemCtrl
 }
 
@@ -45,16 +49,28 @@ class DecoderIO extends Bundle {
   val out = Output(new DecodedInst)
 }
 
-/** Table-driven decoder over `Cat(Opcode, Type)`; masks `wbEn` for `r0`. */
+/** Table-driven decoder over `Cat(Opcode, Type)`; masks `wbEn` for `r0` and
+  * `predWbEn` for `pt`.
+  */
 class Decoder extends Module {
-  // Assumes integer types in 0..7 (`b00???`), rounding modes in 1..5, and shared cross-format fields.
+  // Assumes integer types in 0..7 (`b00???`), rounding modes in 1..5,
+  // integer comparison conditions in 1..6, and shared cross-format fields.
   require(OperandType.U64 == 0 && OperandType.S8 == 7)
   require(RoundingMode.Rne == 1 && RoundingMode.Rmm == 5)
+  require(Condition.Oeq == 1 && Condition.One == 6)
   require(Format.RR.Type == Format.RI.Type)
   require(Format.RR.Rounding == Format.RI.Rounding)
   require(Format.RR.Sat == Format.RI.Sat)
   require(Format.RR.Rd == Format.RI.Rd)
   require(Format.RR.Rs1 == Format.RI.Rs1)
+  require(Format.RR.Type == Format.CmpRR.Type)
+  require(Format.RR.Rs1 == Format.CmpRR.Rs1)
+  require(Format.RR.Rs2 == Format.CmpRR.Rs2)
+  require(Format.CmpRR.Type == Format.CmpRI.Type)
+  require(Format.CmpRR.Cond == Format.CmpRI.Cond)
+  require(Format.CmpRR.Pd == Format.CmpRI.Pd)
+  require(Format.CmpRR.Rs1 == Format.CmpRI.Rs1)
+  require(Format.RI.Imm == Format.CmpRI.Imm)
   require(Format.RR.Rd == Format.Load.Rd)
   require(Format.RR.Rs1 == Format.Load.Base)
   require(Format.RR.Rs1 == Format.Store.Base)
@@ -73,7 +89,9 @@ class Decoder extends Module {
       func: FuncType.Type,
       useImm: Option[Boolean],
       isStore: Option[Boolean],
-      wbEn: Boolean
+      wbEn: Boolean,
+      isCmp: Boolean = false,
+      predWbEn: Boolean = false
   ) extends DecodePattern {
     override def bitPat: BitPat =
       BitPat(opcode.U(Format.Opcode.width.W)) ## typePat
@@ -112,6 +130,18 @@ class Decoder extends Module {
     override def name: String = "wbEn"
     override def default: BitPat = n
     override def genTable(p: InstPattern): BitPat = if (p.wbEn) y else n
+  }
+
+  private object IsCmpField extends BoolDecodeField[InstPattern] {
+    override def name: String = "isCmp"
+    override def default: BitPat = n
+    override def genTable(p: InstPattern): BitPat = if (p.isCmp) y else n
+  }
+
+  private object PredWbEnField extends BoolDecodeField[InstPattern] {
+    override def name: String = "predWbEn"
+    override def default: BitPat = n
+    override def genTable(p: InstPattern): BitPat = if (p.predWbEn) y else n
   }
 
   private val intTypePat = BitPat("b00???")
@@ -155,6 +185,26 @@ class Decoder extends Module {
       wbEn = true
     ),
     InstPattern(
+      Opcode.Cmp,
+      intTypePat,
+      FuncType.Alu,
+      useImm = Some(false),
+      isStore = None,
+      wbEn = false,
+      isCmp = true,
+      predWbEn = true
+    ),
+    InstPattern(
+      Opcode.Cmpi,
+      intTypePat,
+      FuncType.Alu,
+      useImm = Some(true),
+      isStore = None,
+      wbEn = false,
+      isCmp = true,
+      predWbEn = true
+    ),
+    InstPattern(
       Opcode.Load,
       anyTypePat,
       FuncType.Lsu,
@@ -174,7 +224,14 @@ class Decoder extends Module {
 
   private val table = new DecodeTable(
     patterns,
-    Seq(FuncTypeField, UseImmField, IsStoreField, WbEnField)
+    Seq(
+      FuncTypeField,
+      UseImmField,
+      IsStoreField,
+      WbEnField,
+      IsCmpField,
+      PredWbEnField
+    )
   )
 
   private val w = io.word
@@ -186,19 +243,32 @@ class Decoder extends Module {
   private val validRounding =
     rawRounding >= RoundingMode.Rne.U && rawRounding <= RoundingMode.Rmm.U
   private val fpInvalid = (rawFunc === FuncType.Fpu) && !validRounding
+  private val rawIsCmp = ctrl(IsCmpField)
+  private val rawCond = Format.CmpRR.Cond(w)
+  private val rawPd = Format.CmpRR.Pd(w)
+  private val validIntCond =
+    rawCond >= Condition.Oeq.U && rawCond <= Condition.One.U
+  private val cmpInvalid =
+    (rawFunc === FuncType.Alu) && rawIsCmp && !validIntCond
+  private val instInvalid = fpInvalid || cmpInvalid
 
-  io.out.func := Mux(fpInvalid, FuncType.None, rawFunc)
+  io.out.func := Mux(instInvalid, FuncType.None, rawFunc)
   io.out.fpOp := FpOp.Add
   io.out.fpFmtOH := FpFormatTable.encodeFmtOH(Format.RR.Type(w))
   io.out.opType := Format.RR.Type(w)
   io.out.rounding := rawRounding
   io.out.sat := Format.RR.Sat.bit(w)
+  io.out.isCmp := rawIsCmp && !instInvalid
+  io.out.cond := rawCond
+  io.out.pd := rawPd
   io.out.useImm := ctrl(UseImmField)
   io.out.imm := Format.RI.Imm(w)
   io.out.rs1 := Format.RR.Rs1(w)
   io.out.rs2 := Format.RR.Rs2(w)
   io.out.rd := Format.RR.Rd(w)
-  io.out.wbEn := ctrl(WbEnField) && !fpInvalid && (Format.RR.Rd(w) =/= 0.U)
+  io.out.wbEn := ctrl(WbEnField) && !instInvalid && (Format.RR.Rd(w) =/= 0.U)
+  io.out.predWbEn :=
+    ctrl(PredWbEnField) && !instInvalid && (rawPd =/= IsaConstants.PredTrue.U)
   io.out.mem.isStore := ctrl(IsStoreField)
   io.out.mem.space := Format.Load.Space(w)
   io.out.mem.accessWidth := Format.Load.Width(w)

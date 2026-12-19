@@ -93,4 +93,34 @@ object Encoding {
       Format.Store.Rs.place(rs) |
       Format.Store.Offset.place(BigInt(offset))
   }
+
+  def encodeCmp(
+      opType: Int,
+      cond: Int,
+      pd: Int,
+      rs1: Int,
+      rs2: Int
+  ): BigInt = {
+    Format.Opcode.place(Opcode.Cmp) |
+      Format.CmpRR.Type.place(opType) |
+      Format.CmpRR.Cond.place(cond) |
+      Format.CmpRR.Pd.place(pd) |
+      Format.CmpRR.Rs1.place(rs1) |
+      Format.CmpRR.Rs2.place(rs2)
+  }
+
+  def encodeCmpi(
+      opType: Int,
+      cond: Int,
+      pd: Int,
+      rs1: Int,
+      imm: Long
+  ): BigInt = {
+    Format.Opcode.place(Opcode.Cmpi) |
+      Format.CmpRI.Type.place(opType) |
+      Format.CmpRI.Cond.place(cond) |
+      Format.CmpRI.Pd.place(pd) |
+      Format.CmpRI.Rs1.place(rs1) |
+      Format.CmpRI.Imm.place(BigInt(imm))
+  }
 }

@@ -51,6 +51,17 @@ const RETIRE_PAYLOAD_LEN: usize = 43;
 const IMEM_REQ_PAYLOAD_LEN: usize = 8;
 const DMEM_REQ_PAYLOAD_LEN: usize = 18;
 
+/// Decoded predicate writeback fields from `RSP_EV_RETIRE` `mem_flags1`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PredicateWriteback {
+    /// Whether the instruction wrote back to a predicate register.
+    pub valid: bool,
+    /// Target predicate register index (`0..8`).
+    pub addr: usize,
+    /// Boolean value written back to the predicate register.
+    pub data: bool,
+}
+
 /// Decoded `RSP_EV_RETIRE` payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RetireEvent {
@@ -64,6 +75,8 @@ pub struct RetireEvent {
     pub wb_addr: usize,
     /// Value written back to the GPR.
     pub wb_data: u64,
+    /// Predicate writeback fields packed in `mem_flags1`.
+    pub pred_wb: PredicateWriteback,
     /// Whether the instruction performed a data memory access.
     pub mem_valid: bool,
     /// `true` for store, `false` for load.
@@ -178,6 +191,11 @@ fn decode_retire(payload: &[u8]) -> Result<RetireEvent, String> {
         wb_valid: (wb_flags & 0x80) != 0,
         wb_addr: usize::from(wb_flags & 0x3F),
         wb_data: read_u64_le(payload, 17)?,
+        pred_wb: PredicateWriteback {
+            valid: (mem_flags1 & 0x80) != 0,
+            addr: usize::from((mem_flags1 >> 4) & 0x07),
+            data: (mem_flags1 & 0x08) != 0,
+        },
         mem_valid: (mem_flags0 & 0x80) != 0,
         mem_is_write: (mem_flags0 & 0x40) != 0,
         mem_space_code: u64::from((mem_flags0 >> 3) & 0x07),

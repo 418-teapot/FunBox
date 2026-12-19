@@ -15,6 +15,9 @@ class FunBoxSpec extends AnyFlatSpec {
       wbValid: Boolean,
       wbAddr: Int,
       wbData: BigInt,
+      predWbValid: Boolean = false,
+      predWbAddr: Int = 0,
+      predWbData: Boolean = false,
       memValid: Boolean,
       memIsWrite: Boolean,
       memSpace: Int,
@@ -131,6 +134,9 @@ class FunBoxSpec extends AnyFlatSpec {
       wbValid = (wbFlags & 0x80) != 0,
       wbAddr = wbFlags & 0x3f,
       wbData = decodeLe64(p.slice(17, 25)),
+      predWbValid = (memFlags1 & 0x80) != 0,
+      predWbAddr = (memFlags1 >> 4) & 0x07,
+      predWbData = (memFlags1 & 0x08) != 0,
       memValid = (memFlags0 & 0x80) != 0,
       memIsWrite = (memFlags0 & 0x40) != 0,
       memSpace = (memFlags0 >> 3) & 0x07,
@@ -360,6 +366,121 @@ class FunBoxSpec extends AnyFlatSpec {
           s"Expected cleared GPR after CMD_RESET at step $idx, got 0x${r.wbData.toString(16)}"
         )
       }
+    }
+  }
+
+  it should "encode predicate writebacks in 43-byte RSP_EV_RETIRE and clear predicates across CMD_RESET" in {
+    simulate(new FunBox) { dut =>
+      dut.io.baudCycles.poke(testBaud.U)
+      dut.io.uartRx.poke(true.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+      dut.clock.step(2)
+
+      sendCmd(dut, UartProtocol.CmdReset)
+      assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
+
+      val prog = Seq(
+        Encoding
+          .encodeAddi(OperandType.S64, rd = 1, rs1 = 0, imm = 0xfffffffbL),
+        Encoding.encodeCmpi(
+          OperandType.S64,
+          Condition.Olt,
+          pd = 0,
+          rs1 = 1,
+          imm = 0L
+        ),
+        Encoding.encodeCmpi(
+          OperandType.U64,
+          Condition.Olt,
+          pd = 5,
+          rs1 = 1,
+          imm = 0L
+        ),
+        Encoding.encodeCmpi(
+          OperandType.S64,
+          Condition.Oeq,
+          pd = IsaConstants.PredTrue,
+          rs1 = 1,
+          imm = 0L
+        ),
+        Encoding.encodeStore(
+          space = AddressSpace.Global,
+          width = AccessWidth.W64,
+          cache = CachePolicy.Wb,
+          pred = 0,
+          base = 0,
+          rs = 1,
+          offset = 0x40
+        ),
+        Encoding.encodeLoad(
+          space = AddressSpace.Global,
+          width = AccessWidth.W64,
+          cache = CachePolicy.Ca,
+          pred = 5,
+          rd = 2,
+          base = 0,
+          ext = Extension.Zero,
+          offset = 0x40
+        )
+      )
+
+      var dmemReqs = Seq.empty[DmemReqEvent]
+      val retires = runProgram(
+        dut,
+        prog,
+        req => {
+          dmemReqs = dmemReqs :+ req
+          BigInt(0)
+        }
+      )
+
+      assert(retires.length == 6)
+      assert(dmemReqs.length == 1)
+      assert(!retires(0).predWbValid)
+      assert(
+        !retires(1).wbValid && retires(1).predWbValid && retires(
+          1
+        ).predWbAddr == 0 && retires(1).predWbData
+      )
+      assert(
+        !retires(2).wbValid && retires(2).predWbValid && retires(
+          2
+        ).predWbAddr == 5 && !retires(2).predWbData
+      )
+      assert(!retires(3).wbValid && !retires(3).predWbValid)
+      assert(
+        retires(4).memValid && retires(4).memIsWrite && !retires(4).predWbValid
+      )
+      assert(
+        !retires(5).memValid && !retires(5).wbValid && !retires(5).predWbValid
+      )
+
+      sendCmd(dut, UartProtocol.CmdReset)
+      assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
+
+      val progAfterReset = Seq(
+        Encoding.encodeLoad(
+          space = AddressSpace.Global,
+          width = AccessWidth.W64,
+          cache = CachePolicy.Ca,
+          pred = 0,
+          rd = 3,
+          base = 0,
+          ext = Extension.Zero,
+          offset = 0x40
+        )
+      )
+      val retiresAfterReset = runProgram(
+        dut,
+        progAfterReset,
+        req => fail(s"Unexpected dmem req after CMD_RESET cleared p0: $req")
+      )
+      assert(retiresAfterReset.length == 1)
+      assert(
+        !retiresAfterReset.head.memValid && !retiresAfterReset.head.wbValid
+      )
     }
   }
 }

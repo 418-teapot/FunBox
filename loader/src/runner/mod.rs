@@ -63,19 +63,39 @@ fn retire_to_writeback(
     obs: RetireEvent,
     step: usize,
 ) -> Result<Option<Writeback>, String> {
-    if !obs.wb_valid {
-        return Ok(None);
-    }
-    if obs.wb_addr >= GPR_COUNT {
+    if obs.wb_valid && obs.pred_wb.valid {
         return Err(format!(
-            "step {step}: invalid FPGA writeback register r{}",
-            obs.wb_addr
+            "step {step}: simultaneous FPGA GPR (r{}) and predicate (p{}) writeback",
+            obs.wb_addr, obs.pred_wb.addr
         ));
     }
-    Ok(Some(Writeback::Gpr {
-        register: obs.wb_addr,
-        value: obs.wb_data,
-    }))
+    if obs.wb_valid {
+        if obs.wb_addr >= GPR_COUNT {
+            return Err(format!(
+                "step {step}: invalid FPGA writeback register r{}",
+                obs.wb_addr
+            ));
+        }
+        return Ok(Some(Writeback::Gpr {
+            register: obs.wb_addr,
+            value: obs.wb_data,
+        }));
+    }
+    if obs.pred_wb.valid {
+        if obs.pred_wb.addr >= PREDICATE_COUNT
+            || obs.pred_wb.addr == PREDICATE_TRUE
+        {
+            return Err(format!(
+                "step {step}: invalid FPGA predicate writeback register p{}",
+                obs.pred_wb.addr
+            ));
+        }
+        return Ok(Some(Writeback::Predicate {
+            register: obs.pred_wb.addr,
+            value: obs.pred_wb.data,
+        }));
+    }
+    Ok(None)
 }
 
 fn retire_to_memory_access(
@@ -210,7 +230,7 @@ where
     client.reset()?;
 
     let mut shadow_regs = [0_u64; GPR_COUNT];
-    let shadow_preds = reset_predicates();
+    let mut shadow_preds = reset_predicates();
     let mut retired_count = 0_usize;
     let mut polls = 0_usize;
     let mut step_polls = 0_usize;
@@ -235,6 +255,12 @@ where
                 on_retire(retired_count, obs)?;
                 if obs.wb_valid && obs.wb_addr != 0 && obs.wb_addr < GPR_COUNT {
                     shadow_regs[obs.wb_addr] = obs.wb_data;
+                }
+                if obs.pred_wb.valid
+                    && obs.pred_wb.addr != PREDICATE_TRUE
+                    && obs.pred_wb.addr < PREDICATE_COUNT
+                {
+                    shadow_preds[obs.pred_wb.addr] = obs.pred_wb.data;
                 }
                 retired_count += 1;
                 step_polls = 0;
@@ -313,8 +339,22 @@ fn compare_writeback(
     obs: RetireEvent,
     exp: &Step,
 ) -> Result<(), String> {
+    if obs.wb_valid && obs.pred_wb.valid {
+        return Err(format!(
+            "{prefix}: simultaneous GPR (r{}) and predicate (p{}) writeback on FPGA",
+            obs.wb_addr, obs.pred_wb.addr
+        ));
+    }
     match exp.writeback {
         Some(Writeback::Gpr { register, value }) => {
+            if obs.pred_wb.valid {
+                return Err(format!(
+                    "{prefix}: writeback kind mismatch: FPGA wrote p{} = {} != ISS r{register} = 0x{}",
+                    obs.pred_wb.addr,
+                    obs.pred_wb.data,
+                    hex(value)
+                ));
+            }
             if !obs.wb_valid {
                 return Err(format!(
                     "{prefix}: wbValid mismatch: FPGA=false != ISS=true (r{register} = 0x{})",
@@ -336,9 +376,30 @@ fn compare_writeback(
             }
         }
         Some(Writeback::Predicate { register, value }) => {
-            return Err(format!(
-                "{prefix}: predicate writeback (p{register} = {value}) is not supported by FPGA"
-            ));
+            if obs.wb_valid {
+                return Err(format!(
+                    "{prefix}: writeback kind mismatch: FPGA wrote r{} = 0x{} != ISS p{register} = {value}",
+                    obs.wb_addr,
+                    hex(obs.wb_data)
+                ));
+            }
+            if !obs.pred_wb.valid {
+                return Err(format!(
+                    "{prefix}: predWbValid mismatch: FPGA=false != ISS=true (p{register} = {value})"
+                ));
+            }
+            if obs.pred_wb.addr != register {
+                return Err(format!(
+                    "{prefix}: predWbAddr mismatch: FPGA=p{} != ISS=p{register}",
+                    obs.pred_wb.addr
+                ));
+            }
+            if obs.pred_wb.data != value {
+                return Err(format!(
+                    "{prefix}: predWbData mismatch: FPGA={} != ISS={value}",
+                    obs.pred_wb.data
+                ));
+            }
         }
         None => {
             if obs.wb_valid {
@@ -346,6 +407,12 @@ fn compare_writeback(
                     "{prefix}: wbValid mismatch: FPGA=true (r{} = 0x{}) != ISS=false",
                     obs.wb_addr,
                     hex(obs.wb_data)
+                ));
+            }
+            if obs.pred_wb.valid {
+                return Err(format!(
+                    "{prefix}: predWbValid mismatch: FPGA=true (p{} = {}) != ISS=false",
+                    obs.pred_wb.addr, obs.pred_wb.data
                 ));
             }
         }

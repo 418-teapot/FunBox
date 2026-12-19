@@ -15,21 +15,31 @@ class AluSpec extends AnyFlatSpec {
       expected: BigInt
   )
 
+  private def resolveRhsWord(
+      opType: Int,
+      isImm: Boolean,
+      rs2OrImm: BigInt
+  ): BigInt = {
+    if (isImm) {
+      val signed = (opType & 1) != 0
+      val imm32 = rs2OrImm & BigInt("ffffffff", 16)
+      if (signed && imm32.testBit(31)) {
+        BigInt("ffffffff00000000", 16) | imm32
+      } else {
+        imm32
+      }
+    } else {
+      rs2OrImm & u64Max
+    }
+  }
+
   private def runCases(dut: Alu, cases: Seq[AluCase]): Unit = {
     cases.foreach { c =>
-      val signed = (c.opType & 1) != 0
-      val rhsWord = if (c.isAddi) {
-        val imm32 = c.rs2OrImm & BigInt("ffffffff", 16)
-        if (signed && imm32.testBit(31)) {
-          BigInt("ffffffff00000000", 16) | imm32
-        } else {
-          imm32
-        }
-      } else {
-        c.rs2OrImm
-      }
+      val rhsWord = resolveRhsWord(c.opType, c.isAddi, c.rs2OrImm)
       dut.io.opType.poke(c.opType.U)
       dut.io.sat.poke(c.sat.B)
+      dut.io.isCmp.poke(false.B)
+      dut.io.cond.poke(0.U)
       dut.io.rs1Data.poke(c.rs1.U(64.W))
       dut.io.rs2Data.poke(rhsWord.U(64.W))
       dut.clock.step()
@@ -430,16 +440,7 @@ class AluSpec extends AnyFlatSpec {
       case 2 => 16
       case 3 => 8
     }
-    val rhsWord = if (isAddi) {
-      val imm32 = rs2OrImm & BigInt("ffffffff", 16)
-      if (signed && imm32.testBit(31)) {
-        (BigInt("ffffffff00000000", 16) | imm32)
-      } else {
-        imm32
-      }
-    } else {
-      rs2OrImm & u64Max
-    }
+    val rhsWord = resolveRhsWord(opType, isAddi, rs2OrImm)
     val mask = (BigInt(1) << width) - 1
     val lhs = rs1 & mask
     val rhs = rhsWord & mask
@@ -546,6 +547,157 @@ class AluSpec extends AnyFlatSpec {
         }
       }
       runCases(dut, cases.toSeq)
+    }
+  }
+
+  private case class CmpCase(
+      opType: Int,
+      cond: Int,
+      isCmpi: Boolean,
+      rs1: BigInt,
+      rs2OrImm: BigInt,
+      expected: Boolean
+  )
+
+  private def runCmpCases(dut: Alu, cases: Seq[CmpCase]): Unit = {
+    cases.foreach { c =>
+      val rhsWord = resolveRhsWord(c.opType, c.isCmpi, c.rs2OrImm)
+      dut.io.opType.poke(c.opType.U)
+      dut.io.sat.poke(false.B)
+      dut.io.isCmp.poke(true.B)
+      dut.io.cond.poke(c.cond.U)
+      dut.io.rs1Data.poke(c.rs1.U(64.W))
+      dut.io.rs2Data.poke(rhsWord.U(64.W))
+      dut.clock.step()
+      dut.io.cmpResult.expect(c.expected.B)
+    }
+  }
+
+  private def refCmp(
+      opType: Int,
+      cond: Int,
+      isCmpi: Boolean,
+      rs1: BigInt,
+      rs2OrImm: BigInt
+  ): Boolean = {
+    val signed = (opType & 1) != 0
+    val width = (opType >> 1) match {
+      case 0 => 64
+      case 1 => 32
+      case 2 => 16
+      case 3 => 8
+    }
+    val rhsWord = resolveRhsWord(opType, isCmpi, rs2OrImm)
+    val mask = (BigInt(1) << width) - 1
+    def decode(raw: BigInt): BigInt = {
+      val lane = raw & mask
+      if (signed && lane.testBit(width - 1)) lane - (BigInt(1) << width)
+      else lane
+    }
+    val a = decode(rs1)
+    val b = decode(rhsWord)
+    cond match {
+      case Condition.Oeq => a == b
+      case Condition.Ogt => a > b
+      case Condition.Oge => a >= b
+      case Condition.Olt => a < b
+      case Condition.Ole => a <= b
+      case Condition.One => a != b
+      case other => throw new IllegalArgumentException(s"bad cond $other")
+    }
+  }
+
+  it should "match reference cmp semantics across all 8 integer types, 6 conditions, boundaries, and random vectors" in {
+    val boundaryVals = Seq(
+      BigInt(0),
+      BigInt(1),
+      BigInt("7f", 16),
+      BigInt("80", 16),
+      BigInt("ff", 16),
+      BigInt("7fff", 16),
+      BigInt("8000", 16),
+      BigInt("ffff", 16),
+      BigInt("7fffffff", 16),
+      BigInt("80000000", 16),
+      BigInt("ffffffff", 16),
+      BigInt("100000000", 16),
+      s64Max,
+      s64Min,
+      u64Max,
+      BigInt("deadbeef7f7f7f7f", 16),
+      BigInt("cafebabe80808080", 16)
+    )
+    val imm32BoundaryVals = Seq(
+      BigInt(0),
+      BigInt(1),
+      BigInt("7f", 16),
+      BigInt("80", 16),
+      BigInt("ff", 16),
+      BigInt("7fff", 16),
+      BigInt("8000", 16),
+      BigInt("7fffffff", 16),
+      BigInt("80000000", 16),
+      BigInt("ffffffff", 16)
+    )
+    val rng = new scala.util.Random(0x13572468L)
+    val opTypes = Seq(
+      OperandType.U64,
+      OperandType.S64,
+      OperandType.U32,
+      OperandType.S32,
+      OperandType.U16,
+      OperandType.S16,
+      OperandType.U8,
+      OperandType.S8
+    )
+    val conds = Seq(
+      Condition.Oeq,
+      Condition.Ogt,
+      Condition.Oge,
+      Condition.Olt,
+      Condition.Ole,
+      Condition.One
+    )
+
+    simulate(new Alu) { dut =>
+      val cases = scala.collection.mutable.ArrayBuffer.empty[CmpCase]
+      for {
+        opType <- opTypes
+        cond <- conds
+        isCmpi <- Seq(false, true)
+      } {
+        val rhsVals = if (isCmpi) {
+          imm32BoundaryVals
+        } else {
+          imm32BoundaryVals ++ Seq(s64Max, s64Min, u64Max)
+        }
+        for {
+          a <- boundaryVals
+          b <- rhsVals
+        } {
+          cases += CmpCase(
+            opType,
+            cond,
+            isCmpi,
+            a,
+            b,
+            refCmp(opType, cond, isCmpi, a, b)
+          )
+        }
+        for (_ <- 0 until 8) {
+          val a = BigInt(64, rng)
+          val rhsArg = if (isCmpi) BigInt(32, rng) else BigInt(64, rng)
+          cases += CmpCase(
+            opType,
+            cond,
+            isCmpi,
+            a,
+            rhsArg,
+            refCmp(opType, cond, isCmpi, a, rhsArg)
+          )
+        }
+      }
+      runCmpCases(dut, cases.toSeq)
     }
   }
 }

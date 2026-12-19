@@ -34,6 +34,24 @@ class DecoderSpec extends AnyFlatSpec {
   // @pt shared[r4+64] = store.wt r9 : u32:
   private val storeGolden = BigInt("022b700424000040", 16)
 
+  // p3 = cmp.lt r12, r29 : s32:
+  //   opcode=0x05 << 55 = 0x0280_0000_0000_0000
+  //   type=S32(3) << 50 = 0x000c_0000_0000_0000
+  //   cond=Olt(4) << 46 = 0x0001_0000_0000_0000
+  //   pd=3 << 38        = 0x0000_00c0_0000_0000
+  //   rs1=12 << 32      = 0x0000_000c_0000_0000
+  //   rs2=29 << 26      = 0x0000_0000_7400_0000
+  private val cmpGolden = BigInt("028d00cc74000000", 16)
+
+  // p6 = cmp.ge r1, 0xdeadbeef : u64:
+  //   opcode=0x06 << 55 = 0x0300_0000_0000_0000
+  //   type=U64(0) << 50 = 0x0000_0000_0000_0000
+  //   cond=Oge(3) << 46 = 0x0000_c000_0000_0000
+  //   pd=6 << 38        = 0x0000_0180_0000_0000
+  //   rs1=1 << 32       = 0x0000_0001_0000_0000
+  //   imm=0xdeadbeef    = 0x0000_0000_dead_beef
+  private val cmpiGolden = BigInt("0300c181deadbeef", 16)
+
   "Decoder" should "decode integer ADD and mask wbEn when rd == 0" in {
     simulate(new Decoder) { dut =>
       dut.io.word.poke(addGolden.U(64.W))
@@ -294,6 +312,156 @@ class DecoderSpec extends AnyFlatSpec {
       dut.io.out.mem.cache.expect(CachePolicy.Wt.U)
       dut.io.out.mem.pred.expect(IsaConstants.PredTrue.U)
       dut.io.out.mem.offset.expect(64.U)
+    }
+  }
+
+  it should "decode integer CMP and CMPI across all 8 integer types and 6 conditions, and mask predWbEn for pt" in {
+    val intTypes = Seq(
+      OperandType.U64,
+      OperandType.S64,
+      OperandType.U32,
+      OperandType.S32,
+      OperandType.U16,
+      OperandType.S16,
+      OperandType.U8,
+      OperandType.S8
+    )
+    val intConds = Seq(
+      Condition.Oeq,
+      Condition.Ogt,
+      Condition.Oge,
+      Condition.Olt,
+      Condition.Ole,
+      Condition.One
+    )
+
+    simulate(new Decoder) { dut =>
+      dut.io.word.poke(cmpGolden.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Alu)
+      dut.io.out.isCmp.expect(true.B)
+      dut.io.out.opType.expect(OperandType.S32.U)
+      dut.io.out.cond.expect(Condition.Olt.U)
+      dut.io.out.pd.expect(3.U)
+      dut.io.out.rs1.expect(12.U)
+      dut.io.out.rs2.expect(29.U)
+      dut.io.out.useImm.expect(false.B)
+      dut.io.out.wbEn.expect(false.B)
+      dut.io.out.predWbEn.expect(true.B)
+
+      dut.io.word.poke(cmpiGolden.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Alu)
+      dut.io.out.isCmp.expect(true.B)
+      dut.io.out.opType.expect(OperandType.U64.U)
+      dut.io.out.cond.expect(Condition.Oge.U)
+      dut.io.out.pd.expect(6.U)
+      dut.io.out.rs1.expect(1.U)
+      dut.io.out.imm.expect("hdeadbeef".U)
+      dut.io.out.useImm.expect(true.B)
+      dut.io.out.wbEn.expect(false.B)
+      dut.io.out.predWbEn.expect(true.B)
+
+      for {
+        opType <- intTypes
+        cond <- intConds
+      } {
+        val cmpWord = Encoding.encodeCmp(
+          opType = opType,
+          cond = cond,
+          pd = 2,
+          rs1 = 5,
+          rs2 = 6
+        )
+        dut.io.word.poke(cmpWord.U(64.W))
+        dut.clock.step()
+        dut.io.out.func.expect(FuncType.Alu)
+        dut.io.out.isCmp.expect(true.B)
+        dut.io.out.useImm.expect(false.B)
+        dut.io.out.wbEn.expect(false.B)
+        dut.io.out.predWbEn.expect(true.B)
+
+        val cmpiWord = Encoding.encodeCmpi(
+          opType = opType,
+          cond = cond,
+          pd = IsaConstants.PredTrue,
+          rs1 = 7,
+          imm = 0x12345678L
+        )
+        dut.io.word.poke(cmpiWord.U(64.W))
+        dut.clock.step()
+        dut.io.out.func.expect(FuncType.Alu)
+        dut.io.out.isCmp.expect(true.B)
+        dut.io.out.useImm.expect(true.B)
+        dut.io.out.wbEn.expect(false.B)
+        dut.io.out.predWbEn.expect(false.B)
+      }
+    }
+  }
+
+  it should "downgrade integer CMP/CMPI with invalid cond and keep float CMP/CMPI as FuncType.None with predWbEn = false" in {
+    val invalidConds = Seq(
+      Condition.False,
+      Condition.Ord,
+      Condition.Uno,
+      Condition.Ueq,
+      Condition.Ugt,
+      Condition.Uge,
+      Condition.Ult,
+      Condition.Ule,
+      Condition.Une,
+      Condition.True
+    )
+    val floatTypes = Seq(OperandType.F32, OperandType.F16, OperandType.F8e4m3fn)
+
+    simulate(new Decoder) { dut =>
+      for (cond <- invalidConds) {
+        for (
+          word <- Seq(
+            Encoding.encodeCmp(OperandType.U64, cond, pd = 1, rs1 = 2, rs2 = 3),
+            Encoding.encodeCmpi(
+              OperandType.S32,
+              cond,
+              pd = 1,
+              rs1 = 2,
+              imm = 5L
+            )
+          )
+        ) {
+          dut.io.word.poke(word.U(64.W))
+          dut.clock.step()
+          dut.io.out.func.expect(FuncType.None)
+          dut.io.out.wbEn.expect(false.B)
+          dut.io.out.predWbEn.expect(false.B)
+        }
+      }
+
+      for (opType <- floatTypes) {
+        for (
+          word <- Seq(
+            Encoding.encodeCmp(
+              opType,
+              Condition.Oeq,
+              pd = 1,
+              rs1 = 2,
+              rs2 = 3
+            ),
+            Encoding.encodeCmpi(
+              opType,
+              Condition.Olt,
+              pd = 1,
+              rs1 = 2,
+              imm = 0x3f800000L
+            )
+          )
+        ) {
+          dut.io.word.poke(word.U(64.W))
+          dut.clock.step()
+          dut.io.out.func.expect(FuncType.None)
+          dut.io.out.wbEn.expect(false.B)
+          dut.io.out.predWbEn.expect(false.B)
+        }
+      }
     }
   }
 }

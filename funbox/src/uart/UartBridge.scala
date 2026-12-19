@@ -137,7 +137,12 @@ class UartBridge extends Module {
     0.U(1.W),
     retireLatch.memWidth(1, 0)
   )
-  private val retireMemFlags1 = Cat(0.U(5.W), retireLatch.memCache(2, 0))
+  private val retireMemFlags1 = Cat(
+    retireLatch.predWbValid,
+    retireLatch.predWbAddr,
+    retireLatch.predWbData,
+    retireLatch.memCache(2, 0)
+  )
   private val dmemFlags0 = Cat(
     io.dmem.req.bits.isWrite,
     0.U(1.W),

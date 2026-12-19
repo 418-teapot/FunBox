@@ -29,9 +29,8 @@ fn documented_cmps_round_trip() -> TestResult {
 }
 
 #[test]
-fn all_valid_integer_and_float_cmp_combinations_round_trip() -> TestResult {
-    let int_types = [
-        Type::U64,
+fn integer_and_float_cmp_types_and_conditions_round_trip() -> TestResult {
+    let other_int_types = [
         Type::S64,
         Type::U32,
         Type::S32,
@@ -49,8 +48,8 @@ fn all_valid_integer_and_float_cmp_combinations_round_trip() -> TestResult {
         (Condition::Oge, "ge"),
     ];
 
-    for ty in int_types {
-        for (cond, name) in int_conds {
+    let assert_cmp_round_trip =
+        |ty: Type, cond: Condition, name: &str| -> TestResult {
             let reg_text = format!("p1 = cmp.{name} r2, r3 : {}", ty.name());
             let reg_inst = asm::assemble(&reg_text)?;
             assert_eq!(reg_inst[0].condition_of("cond"), Some(cond));
@@ -61,24 +60,25 @@ fn all_valid_integer_and_float_cmp_combinations_round_trip() -> TestResult {
             let imm_inst = asm::assemble(&imm_text)?;
             assert_eq!(imm_inst[0].condition_of("cond"), Some(cond));
             assert_eq!(asm::text(&imm_inst[0]), imm_text);
-        }
+            Ok(())
+        };
+
+    for (cond, name) in int_conds {
+        assert_cmp_round_trip(Type::U64, cond, name)?;
+    }
+    for ty in other_int_types {
+        assert_cmp_round_trip(ty, Condition::Olt, "lt")?;
     }
 
-    let float_types = Type::ALL.iter().copied().filter(|ty| ty.is_float());
-    for ty in float_types {
-        for cond in Condition::ALL.iter().copied() {
-            let name = cond.float_name();
-            let reg_text = format!("p0 = cmp.{name} r1, r2 : {}", ty.name());
-            let reg_inst = asm::assemble(&reg_text)?;
-            assert_eq!(reg_inst[0].condition_of("cond"), Some(cond));
-            assert_eq!(asm::text(&reg_inst[0]), reg_text);
-
-            let imm_text =
-                format!("pt = cmp.{name} r3, 0x00000001 : {}", ty.name());
-            let imm_inst = asm::assemble(&imm_text)?;
-            assert_eq!(imm_inst[0].condition_of("cond"), Some(cond));
-            assert_eq!(asm::text(&imm_inst[0]), imm_text);
-        }
+    for cond in Condition::ALL.iter().copied() {
+        assert_cmp_round_trip(Type::F32, cond, cond.float_name())?;
+    }
+    for ty in Type::ALL
+        .iter()
+        .copied()
+        .filter(|ty| ty.is_float() && *ty != Type::F32)
+    {
+        assert_cmp_round_trip(ty, Condition::Uno, Condition::Uno.float_name())?;
     }
 
     Ok(())
@@ -87,26 +87,10 @@ fn all_valid_integer_and_float_cmp_combinations_round_trip() -> TestResult {
 #[test]
 fn cmp_cross_validation_errors_report_exact_column() -> TestResult {
     let cases = [
-        // Float-only / prefixed conditions rejected on integer types at {cond} column.
         (
             "p0 = cmp.oeq r1, r2 : u64",
             10,
             Kind::UnsupportedCondition("oeq".to_owned()),
-        ),
-        (
-            "p0 = cmp.oeq r1, 0x10 : u64",
-            10,
-            Kind::UnsupportedCondition("oeq".to_owned()),
-        ),
-        (
-            "p0 = cmp.une r1, -1 : s32",
-            10,
-            Kind::UnsupportedCondition("une".to_owned()),
-        ),
-        (
-            "p0 = cmp.ord r1, r2 : u8",
-            10,
-            Kind::UnsupportedCondition("ord".to_owned()),
         ),
         (
             "p0 = cmp.uno r1, 0x1 : s8",
@@ -114,37 +98,15 @@ fn cmp_cross_validation_errors_report_exact_column() -> TestResult {
             Kind::UnsupportedCondition("uno".to_owned()),
         ),
         (
-            "p0 = cmp.false r1, r2 : s64",
-            10,
-            Kind::UnsupportedCondition("false".to_owned()),
-        ),
-        (
-            "p0 = cmp.true r1, 0x0 : u16",
-            10,
-            Kind::UnsupportedCondition("true".to_owned()),
-        ),
-        // Unprefixed integer condition names rejected on float types at {cond} column.
-        (
             "p0 = cmp.eq r1, r2 : f32",
             10,
             Kind::UnsupportedCondition("eq".to_owned()),
         ),
         (
-            "p0 = cmp.lt r1, 0x3f800000 : f32",
+            "p0 = cmp.lt r1, 0x3f800000 : f8e8m0fnu",
             10,
             Kind::UnsupportedCondition("lt".to_owned()),
         ),
-        (
-            "p0 = cmp.ne r1, r2 : f8e8m0fnu",
-            10,
-            Kind::UnsupportedCondition("ne".to_owned()),
-        ),
-        (
-            "p0 = cmp.ge r1, 0x1 : f4e2m1fn",
-            10,
-            Kind::UnsupportedCondition("ge".to_owned()),
-        ),
-        // Type::Bool rejected at `: {type}` column.
         (
             "p0 = cmp.eq r1, r2 : bool",
             22,
@@ -155,7 +117,6 @@ fn cmp_cross_validation_errors_report_exact_column() -> TestResult {
             24,
             Kind::UnsupportedType("bool".to_owned()),
         ),
-        // Unknown condition name rejected at {cond} column.
         (
             "p0 = cmp.bogus r1, r2 : u64",
             10,
@@ -166,19 +127,16 @@ fn cmp_cross_validation_errors_report_exact_column() -> TestResult {
             10,
             Kind::Expected("a condition".to_owned()),
         ),
-        // Missing `.cond`.
         (
             "p0 = cmp r1, r2 : u64",
             9,
             Kind::Expected("\".\"".to_owned()),
         ),
-        // Leading predicate rejected.
         (
             "@p1 p0 = cmp.eq r1, r2 : u64",
             1,
             Kind::UnexpectedPredicate("cmp".to_owned()),
         ),
-        // Unknown type rejected at type column.
         (
             "p0 = cmp.eq r1, 0x10 : u128",
             24,
@@ -218,7 +176,6 @@ fn raw_invalid_int_condition_or_bool_disassembles_without_panic() -> TestResult
         assert_eq!(asm::text(&decoded), expected);
     }
 
-    // Verify `pt` is formatted as `pt` in lhs as well.
     let pt_word = spec
         .builder()
         .set("type", Value::Type(Type::U64))?

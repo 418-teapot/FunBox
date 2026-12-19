@@ -1,7 +1,7 @@
-# FunBox integer core self-test program (register and immediate add vertical slice).
+# FunBox integer core self-test program (add, load/store, and integer cmp).
 # Exercises all 8 integer types (u64/s64/u32/s32/u16/s16/u8/s8), wrap vs sat,
-# 32-bit immediate sign/zero extension, r0 hardwired-zero, and multi-reg deps.
-# All intermediate results are accumulated into r31.
+# 32-bit immediate sign/zero extension, r0/pt masking, integer cmp, and
+# predicate-guarded load/store. All intermediate results accumulate into r31.
 
 # 1. U64 / S64 immediate extension & arithmetic
 r1  = add     r0,  0x7fffffff : u64      # r1  = 0x0000_0000_7fff_ffff
@@ -104,3 +104,15 @@ r31 = add     r31, r42        : u64
 r31 = add     r31, r43        : u64
 r31 = add     r31, r44        : u64
 r31 = add     r31, r0         : u64
+
+# 9. Integer cmp and predicate-gated load/store self-test
+p0  = cmp.gt  r1,  r3         : s64      # p0 = true (0x7fff_ffff > -1)
+p1  = cmp.gt  r1,  r3         : u64      # p1 = false (0x7fff_ffff < 0xffff_ffff_ffff_ffff)
+pt  = cmp.eq  r1,  r3         : s64      # ignored write to pt; pt stays true
+@p0 generic[r32+24] = store r1 : u64     # executes: 0x218..0x21f = 0x0000_0000_7fff_ffff
+@p1 generic[r32+24] = store r0 : u64     # skipped: p1 is false
+@p0 r45 = load generic[r32+24] : u64     # executes: r45 = 0x0000_0000_7fff_ffff
+@p1 r45 = load generic[r32]    : u64     # skipped: r45 stays 0x0000_0000_7fff_ffff
+@pt r46 = load generic[r32+24] : u32     # executes: pt still true -> r46 = 0x7fff_ffff
+r31 = add     r31, r45        : u64
+r31 = add     r31, r46        : u64
