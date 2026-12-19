@@ -1,0 +1,32 @@
+# Single-corner pre-layout static timing analysis for OpenSTA.
+
+puts "=== CORNER: $::env(STA_CORNER) ==="
+read_liberty $::env(STA_LIB)
+read_verilog $::env(STA_NETLIST)
+link_design $::env(STA_TOP)
+read_sdc $::env(STA_SDC)
+
+puts "=== CLOCK_MIN_PERIOD_REG2REG ==="
+report_clock_min_period
+
+puts "=== CLOCK_MIN_PERIOD_ALL ==="
+report_clock_min_period -include_port_paths
+
+puts "=== SETUP_SUMMARY ==="
+report_wns -max -digits 4
+report_tns -max -digits 4
+report_worst_slack -max -digits 4
+
+puts "=== HOLD_SUMMARY ==="
+report_wns -min -digits 4
+report_tns -min -digits 4
+report_worst_slack -min -digits 4
+
+puts "=== CRITICAL_PATH_MAX ==="
+report_checks -path_delay max -fields {slew cap input_pins fanout} \
+  -digits 4 -group_path_count 1
+
+puts "=== REG2REG_PATH_MAX ==="
+report_checks -path_delay max -from [all_registers -clock_pins] \
+  -to [all_registers -data_pins] -fields {slew cap input_pins fanout} \
+  -digits 4 -group_path_count 1

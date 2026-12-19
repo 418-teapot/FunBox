@@ -5,6 +5,7 @@ TOOLS_RUFF ?= uv run ruff
 
 tools-test:
 	$(TOOLS_PYTHON) scripts/pnr_report_test.py
+	$(TOOLS_PYTHON) scripts/sta_report_test.py
 
 tools-check:
 	$(TOOLS_RUFF) check .
