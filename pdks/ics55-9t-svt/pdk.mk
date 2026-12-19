@@ -12,3 +12,6 @@ STA_SIGNOFF := ss_v1p08_125c
 
 STA_LIB_DIR := $(PDK_ROOT)/icsprout55-pdk/IP/STD_cell/ICsprout55_SC9T_BASIC_SVT/liberty
 STA_LIB = $(STA_LIB_DIR)/ICsprout55_9TSVT_$(1)_basic_nldm.lib
+STA_TECH_LEF := $(PDK_ROOT)/icsprout55-pdk/prtech/techLEF/N551P6M_ecos.lef
+STA_CELL_LEF := $(PDK_ROOT)/icsprout55-pdk/IP/STD_cell/ICsprout55_SC9T_BASIC_SVT/lef/ICsprout55_9TSVT_basic.lef
+STA_MAX_FANOUT := 16

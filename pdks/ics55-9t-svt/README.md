@@ -26,10 +26,10 @@
 
 ## 缓存与依赖
 
-- 工具链需在 `PATH` 中提供 `yosys` 与 OpenSTA（`sta`）。
+- 工具链需在 `PATH` 中提供 `yosys`、`openroad` 与 OpenSTA（`sta`）。
 - 首次执行综合时由 `fetch.sh` 自动拉取并校验 SHA256 至 `PDK_ROOT`（macOS 默认 `~/Library/Caches/FunBox/pdk`，Linux 默认 `${XDG_CACHE_HOME:-~/.cache}/funbox/pdk`）。
 - `make clean` 保留 `PDK_ROOT` 缓存；`make expunge` 同时清理外部缓存。
-- 本流程为前仿估算（零连线寄生、理想时钟，且不含布局布线阶段的高扇出缓冲树修复）。
+- 本流程为前仿估算（零连线寄生、理想时钟；综合后经 OpenROAD `repair_design` 完成逻辑级高扇出/转换时间修复，不含布局布线连线寄生）。
 
 ## 参考资料
 
