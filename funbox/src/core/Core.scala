@@ -65,11 +65,13 @@ class Core extends Module {
   alu.io.rs1Data := rs1DataReg
   alu.io.rs2Data := rs2DataReg
 
-  fpu.io.req.valid := (state === State.sExecute) && (decReg.func === FuncType.Fpu)
+  fpu.io.req.valid :=
+    (state === State.sExecute) && (decReg.func === FuncType.Fpu) && !decReg.isCmp
   fpu.io.req.bits.fpOp := decReg.fpOp
   fpu.io.req.bits.fmtOH := decReg.fpFmtOH
   fpu.io.req.bits.rounding := decReg.rounding
   fpu.io.req.bits.sat := decReg.sat
+  fpu.io.req.bits.cond := decReg.cond
   fpu.io.req.bits.rs1Data := rs1DataReg
   fpu.io.req.bits.rs2Data := rs2DataReg
 
@@ -140,18 +142,22 @@ class Core extends Module {
         memAddrReg := lsu.io.effAddr
         memValueReg := lsu.io.storeData
         state := State.sMemReq
-      }.elsewhen(decReg.func === FuncType.Fpu) {
+      }.elsewhen((decReg.func === FuncType.Fpu) && !decReg.isCmp) {
         memValidReg := false.B
         when(fpu.io.req.fire) {
           state := State.sFpWait
         }
       }.otherwise {
         val isAlu = decReg.func === FuncType.Alu
+        val isFpuCmp = (decReg.func === FuncType.Fpu) && decReg.isCmp
+        val cmpResult = Mux(isFpuCmp, fpu.io.cmpResult, alu.io.cmpResult)
         memValidReg := false.B
         wbValidReg := isAlu && !decReg.isCmp && decReg.wbEn
         wbDataReg := Mux(isAlu, alu.io.result, 0.U)
-        predWbValidReg := isAlu && decReg.isCmp && decReg.predWbEn
-        predWbDataReg := isAlu && decReg.isCmp && decReg.predWbEn && alu.io.cmpResult
+        predWbValidReg :=
+          (isAlu || isFpuCmp) && decReg.isCmp && decReg.predWbEn
+        predWbDataReg :=
+          (isAlu || isFpuCmp) && decReg.isCmp && decReg.predWbEn && cmpResult
         state := State.sRetire
       }
     }

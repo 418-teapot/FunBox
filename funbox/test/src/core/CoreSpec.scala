@@ -625,6 +625,60 @@ class CoreSpec extends AnyFlatSpec {
     }
   }
 
+  it should "take 5 cycles for Fpu cmp instructions without entering sFpWait" in {
+    val cmpiWord = Encoding.encodeCmpi(
+      OperandType.F32,
+      Condition.Oeq,
+      pd = 2,
+      rs1 = 0,
+      imm = 0x80000000L
+    )
+
+    simulate(new Core) { dut =>
+      dut.io.imem.req.ready.poke(true.B)
+      dut.io.imem.resp.valid.poke(false.B)
+      dut.io.imem.resp.bits.poke(0.U)
+      dut.io.dmem.req.ready.poke(true.B)
+      dut.io.dmem.resp.valid.poke(false.B)
+      dut.io.dmem.resp.bits.rdata.poke(0.U)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+
+      for (_ <- 0 until 63) {
+        dut.io.imem.req.valid.expect(false.B)
+        dut.clock.step()
+      }
+
+      dut.io.imem.req.valid.expect(true.B)
+      dut.clock.step()
+
+      dut.io.imem.resp.valid.poke(true.B)
+      dut.io.imem.resp.bits.poke(cmpiWord.U(64.W))
+      dut.clock.step()
+      dut.io.imem.resp.valid.poke(false.B)
+
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+
+      dut.io.retire.valid.expect(true.B)
+      dut.io.retire.pc.expect(0.U)
+      dut.io.retire.wbValid.expect(false.B)
+      dut.io.retire.predWbValid.expect(true.B)
+      dut.io.retire.predWbAddr.expect(2.U)
+      dut.io.retire.predWbData.expect(true.B)
+      dut.io.retire.memValid.expect(false.B)
+      dut.clock.step()
+
+      dut.io.retire.valid.expect(false.B)
+      dut.io.imem.req.valid.expect(true.B)
+      dut.io.imem.req.bits.addr.expect(8.U)
+    }
+  }
+
   it should "execute floating-point add and addi across formats, r0, and ignore invalid FP encodings" in {
     val program = Seq(
       Encoding.encodeAddi(
@@ -1051,6 +1105,108 @@ class CoreSpec extends AnyFlatSpec {
           16
         ).wbAddr == 5 && actual(16).wbData == 10
       )
+    }
+  }
+
+  it should "execute floating-point cmp/cmpi, ignore pt/Bool, and gate load/store" in {
+    val program = Seq(
+      Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 0x3f800000L),
+      Encoding.encodeAddi(OperandType.U64, rd = 2, rs1 = 0, imm = 0x7fc00000L),
+      Encoding.encodeAddi(OperandType.U64, rd = 3, rs1 = 0, imm = 0x100L),
+      Encoding.encodeCmpi(
+        OperandType.F32,
+        Condition.Oeq,
+        pd = 0,
+        rs1 = 0,
+        imm = 0x80000000L
+      ),
+      Encoding.encodeCmp(
+        OperandType.F32,
+        Condition.Olt,
+        pd = 1,
+        rs1 = 1,
+        rs2 = 2
+      ),
+      Encoding.encodeCmp(
+        OperandType.F32,
+        Condition.False,
+        pd = IsaConstants.PredTrue,
+        rs1 = 1,
+        rs2 = 1
+      ),
+      Encoding.encodeCmp(
+        OperandType.Bool,
+        Condition.Oeq,
+        pd = 0,
+        rs1 = 1,
+        rs2 = 1
+      ),
+      Encoding.encodeStore(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Wb,
+        pred = 0,
+        base = 3,
+        rs = 1,
+        offset = 0
+      ),
+      Encoding.encodeStore(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Wb,
+        pred = 1,
+        base = 3,
+        rs = 2,
+        offset = 8
+      ),
+      Encoding.encodeLoad(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Ca,
+        pred = 0,
+        rd = 4,
+        base = 3,
+        ext = Extension.Zero,
+        offset = 0
+      ),
+      Encoding.encodeLoad(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Ca,
+        pred = 1,
+        rd = 4,
+        base = 3,
+        ext = Extension.Zero,
+        offset = 8
+      )
+    )
+
+    simulate(new Core) { dut =>
+      val (actual, finalMem) = runProgram(dut, program)
+      assert(actual.length == program.length)
+
+      Seq((3, 0, true), (4, 1, false)).foreach { case (step, pd, value) =>
+        val r = actual(step)
+        assert(!r.wbValid && !r.memValid)
+        assert(r.predWbValid && r.predWbAddr == pd && r.predWbData == value)
+      }
+      assert(
+        !actual(5).wbValid && !actual(5).predWbValid && !actual(5).memValid
+      )
+      assert(
+        !actual(6).wbValid && !actual(6).predWbValid && !actual(6).memValid
+      )
+      assert(
+        actual(7).memValid && actual(7).memIsWrite && actual(
+          7
+        ).memAddr == 0x100L
+      )
+      assert(!actual(8).memValid && !finalMem.contains(0x108L))
+      assert(
+        actual(9).memValid && actual(9).wbValid && actual(9).wbAddr == 4 &&
+          actual(9).wbData == BigInt("3f800000", 16)
+      )
+      assert(!actual(10).memValid && !actual(10).wbValid)
     }
   }
 }

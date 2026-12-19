@@ -21,6 +21,7 @@ class FpuSpec extends AnyFlatSpec {
     dut.io.req.bits.fmtOH.poke(FpFormatTable.fmtOHLit(OperandType.F32).U)
     dut.io.req.bits.rounding.poke(RoundingMode.Rne.U)
     dut.io.req.bits.sat.poke(false.B)
+    dut.io.req.bits.cond.poke(0.U)
     dut.io.req.bits.rs1Data.poke(0.U)
     dut.io.req.bits.rs2Data.poke(0.U)
     dut.reset.poke(true.B)
@@ -70,6 +71,151 @@ class FpuSpec extends AnyFlatSpec {
     RoundingMode.Rmm
   )
 
+  private sealed trait Decoded
+  private case class NaNVal() extends Decoded
+  private case class InfVal(sign: Boolean) extends Decoded
+  private case class ZeroVal(sign: Boolean) extends Decoded
+  private case class FinVal(sign: Boolean, mant: BigInt, exp2: Int)
+      extends Decoded
+
+  private def decodeFp(spec: FpFormatSpec, word: BigInt): Decoded = {
+    val mask = (BigInt(1) << spec.totalBits) - 1
+    val bits = (word >> spec.shift) & mask
+    val sign =
+      if (spec.hasSign) ((bits >> (spec.totalBits - 1)) & 1) != 0 else false
+    val rawExp = ((bits >> spec.fracBits) & spec.expMask).toInt
+    val frac = bits & spec.fracMask
+    spec.nanEncoding match {
+      case NanEncoding.Ieee =>
+        if (rawExp == spec.expMask) {
+          if (frac == 0) InfVal(sign) else NaNVal()
+        } else if (rawExp == 0) {
+          if (frac == 0) ZeroVal(sign)
+          else FinVal(sign, frac, spec.minExp - spec.fracBits)
+        } else {
+          FinVal(
+            sign,
+            (BigInt(1) << spec.fracBits) | frac,
+            rawExp - spec.bias - spec.fracBits
+          )
+        }
+      case NanEncoding.AllOnes =>
+        if (rawExp == spec.expMask && frac == spec.fracMask) {
+          NaNVal()
+        } else if (spec.hasSubnormal && rawExp == 0) {
+          if (frac == 0) ZeroVal(sign)
+          else FinVal(sign, frac, spec.minExp - spec.fracBits)
+        } else {
+          FinVal(
+            sign,
+            (BigInt(1) << spec.fracBits) | frac,
+            rawExp - spec.bias - spec.fracBits
+          )
+        }
+      case NanEncoding.NegZero =>
+        if (rawExp == 0 && frac == 0) {
+          if (sign) NaNVal() else ZeroVal(false)
+        } else if (rawExp == 0) {
+          FinVal(sign, frac, spec.minExp - spec.fracBits)
+        } else {
+          FinVal(
+            sign,
+            (BigInt(1) << spec.fracBits) | frac,
+            rawExp - spec.bias - spec.fracBits
+          )
+        }
+      case NanEncoding.None =>
+        if (rawExp == 0) {
+          if (frac == 0) ZeroVal(sign)
+          else FinVal(sign, frac, spec.minExp - spec.fracBits)
+        } else {
+          FinVal(
+            sign,
+            (BigInt(1) << spec.fracBits) | frac,
+            rawExp - spec.bias - spec.fracBits
+          )
+        }
+    }
+  }
+
+  private def boundaryValues(spec: FpFormatSpec): Seq[BigInt] =
+    if (!spec.hasSign) {
+      Seq(0, 1, 2, 3, 0x7e, 0x7f, 0x80, 0xfc, 0xfd, 0xfe, 0xff).map(BigInt(_))
+    } else {
+      val posZero = BigInt(0)
+      val signBit = spec.signBitMask
+      val minSub = BigInt(1) << spec.shift
+      val negMinSub = signBit | minSub
+      val maxSub = BigInt(spec.fracMask) << spec.shift
+      val minNorm = (BigInt(1) << spec.fracBits) << spec.shift
+      val one = (BigInt(spec.bias) << spec.fracBits) << spec.shift
+      val negOne = signBit | one
+      val halfUlpShift = spec.bias - spec.fracBits - 1
+      val halfUlpOpt =
+        if (halfUlpShift > 0)
+          Some((BigInt(halfUlpShift) << spec.fracBits) << spec.shift)
+        else if (halfUlpShift == 0 && spec.fracBits > 0)
+          Some((BigInt(1) << (spec.fracBits - 1)) << spec.shift)
+        else None
+      val maxFin = spec.maxFinite
+      val negMaxFin = signBit | spec.maxFinite
+      val infList =
+        if (spec.hasInf) Seq(spec.infMag, signBit | spec.infMag)
+        else Seq.empty
+      val nanList = spec.nanEncoding match {
+        case NanEncoding.Ieee =>
+          Seq(spec.canonicalNaN, spec.infMag | minSub)
+        case NanEncoding.AllOnes =>
+          Seq(spec.canonicalNaN, signBit | spec.canonicalNaN)
+        case NanEncoding.NegZero => Seq(spec.canonicalNaN)
+        case NanEncoding.None    => Seq.empty
+      }
+      Seq(
+        posZero,
+        signBit,
+        minSub,
+        negMinSub,
+        maxSub,
+        minNorm,
+        one,
+        negOne,
+        maxFin,
+        negMaxFin
+      ) ++ halfUlpOpt ++ infList ++ nanList
+    }
+
+  private def refFpCmp(
+      spec: FpFormatSpec,
+      cond: Int,
+      rs1: BigInt,
+      rs2: BigInt
+  ): Boolean = {
+    val bit = (decodeFp(spec, rs1), decodeFp(spec, rs2)) match {
+      case (NaNVal(), _) | (_, NaNVal()) => 8
+      case (InfVal(sa), InfVal(sb))      =>
+        if (sa == sb) 1 else if (sa) 4 else 2
+      case (InfVal(sa), _) =>
+        if (sa) 4 else 2
+      case (_, InfVal(sb)) =>
+        if (sb) 2 else 4
+      case (ZeroVal(_), ZeroVal(_))       => 1
+      case (ZeroVal(_), FinVal(sb, _, _)) =>
+        if (sb) 2 else 4
+      case (FinVal(sa, _, _), ZeroVal(_)) =>
+        if (sa) 4 else 2
+      case (FinVal(sa, ma, ea), FinVal(sb, mb, eb)) =>
+        if (sa != sb) {
+          if (sa) 4 else 2
+        } else {
+          val minE = math.min(ea, eb)
+          val va = ma << (ea - minE)
+          val vb = mb << (eb - minE)
+          if (va == vb) 1 else if ((va < vb) ^ sa) 4 else 2
+        }
+    }
+    (cond & bit) != 0
+  }
+
   private def refFpAdd(
       spec: FpFormatSpec,
       rounding: Int,
@@ -77,71 +223,6 @@ class FpuSpec extends AnyFlatSpec {
       rs1: BigInt,
       rs2: BigInt
   ): BigInt = {
-    sealed trait Decoded
-    case class NaNVal() extends Decoded
-    case class InfVal(sign: Boolean) extends Decoded
-    case class ZeroVal(sign: Boolean) extends Decoded
-    case class FinVal(sign: Boolean, mant: BigInt, exp2: Int) extends Decoded
-
-    def decode(word: BigInt): Decoded = {
-      val mask = (BigInt(1) << spec.totalBits) - 1
-      val bits = (word >> spec.shift) & mask
-      val sign =
-        if (spec.hasSign) ((bits >> (spec.totalBits - 1)) & 1) != 0 else false
-      val rawExp = ((bits >> spec.fracBits) & spec.expMask).toInt
-      val frac = bits & spec.fracMask
-      spec.nanEncoding match {
-        case NanEncoding.Ieee =>
-          if (rawExp == spec.expMask) {
-            if (frac == 0) InfVal(sign) else NaNVal()
-          } else if (rawExp == 0) {
-            if (frac == 0) ZeroVal(sign)
-            else FinVal(sign, frac, spec.minExp - spec.fracBits)
-          } else {
-            FinVal(
-              sign,
-              (BigInt(1) << spec.fracBits) | frac,
-              rawExp - spec.bias - spec.fracBits
-            )
-          }
-        case NanEncoding.AllOnes =>
-          if (rawExp == spec.expMask && frac == spec.fracMask) {
-            NaNVal()
-          } else if (spec.hasSubnormal && rawExp == 0) {
-            if (frac == 0) ZeroVal(sign)
-            else FinVal(sign, frac, spec.minExp - spec.fracBits)
-          } else {
-            FinVal(
-              sign,
-              (BigInt(1) << spec.fracBits) | frac,
-              rawExp - spec.bias - spec.fracBits
-            )
-          }
-        case NanEncoding.NegZero =>
-          if (rawExp == 0 && frac == 0) {
-            if (sign) NaNVal() else ZeroVal(false)
-          } else if (rawExp == 0) {
-            FinVal(sign, frac, spec.minExp - spec.fracBits)
-          } else {
-            FinVal(
-              sign,
-              (BigInt(1) << spec.fracBits) | frac,
-              rawExp - spec.bias - spec.fracBits
-            )
-          }
-        case NanEncoding.None =>
-          if (rawExp == 0) {
-            if (frac == 0) ZeroVal(sign)
-            else FinVal(sign, frac, spec.minExp - spec.fracBits)
-          } else {
-            FinVal(
-              sign,
-              (BigInt(1) << spec.fracBits) | frac,
-              rawExp - spec.bias - spec.fracBits
-            )
-          }
-      }
-    }
 
     def roundToInf(sign: Boolean): Boolean = rounding match {
       case RoundingMode.Rne | RoundingMode.Rmm => true
@@ -163,7 +244,7 @@ class FpuSpec extends AnyFlatSpec {
       else if (spec.hasInf) encodeSign(sign) | spec.infMag
       else spec.canonicalNaN
 
-    (decode(rs1), decode(rs2)) match {
+    (decodeFp(spec, rs1), decodeFp(spec, rs2)) match {
       case (NaNVal(), _) | (_, NaNVal()) =>
         spec.canonicalNaN
       case (InfVal(sa), InfVal(sb)) =>
@@ -279,51 +360,7 @@ class FpuSpec extends AnyFlatSpec {
           )
         }
       } else {
-        val boundaries = if (!spec.hasSign) {
-          Seq(0, 1, 2, 3, 0x7e, 0x7f, 0x80, 0xfc, 0xfd, 0xfe, 0xff)
-            .map(BigInt(_))
-        } else {
-          val posZero = BigInt(0)
-          val signBit = spec.signBitMask
-          val minSub = BigInt(1) << spec.shift
-          val negMinSub = signBit | minSub
-          val maxSub = BigInt(spec.fracMask) << spec.shift
-          val minNorm = (BigInt(1) << spec.fracBits) << spec.shift
-          val one = (BigInt(spec.bias) << spec.fracBits) << spec.shift
-          val negOne = signBit | one
-          val halfUlpShift = spec.bias - spec.fracBits - 1
-          val halfUlpOpt =
-            if (halfUlpShift > 0)
-              Some((BigInt(halfUlpShift) << spec.fracBits) << spec.shift)
-            else if (halfUlpShift == 0 && spec.fracBits > 0)
-              Some((BigInt(1) << (spec.fracBits - 1)) << spec.shift)
-            else None
-          val maxFin = spec.maxFinite
-          val negMaxFin = signBit | spec.maxFinite
-          val infList =
-            if (spec.hasInf) Seq(spec.infMag, signBit | spec.infMag)
-            else Seq.empty
-          val nanList = spec.nanEncoding match {
-            case NanEncoding.Ieee =>
-              Seq(spec.canonicalNaN, spec.infMag | minSub)
-            case NanEncoding.AllOnes =>
-              Seq(spec.canonicalNaN, signBit | spec.canonicalNaN)
-            case NanEncoding.NegZero => Seq(spec.canonicalNaN)
-            case NanEncoding.None    => Seq.empty
-          }
-          Seq(
-            posZero,
-            signBit,
-            minSub,
-            negMinSub,
-            maxSub,
-            minNorm,
-            one,
-            negOne,
-            maxFin,
-            negMaxFin
-          ) ++ halfUlpOpt ++ infList ++ nanList
-        }
+        val boundaries = boundaryValues(spec)
 
         for {
           rnd <- roundings
@@ -377,6 +414,7 @@ class FpuSpec extends AnyFlatSpec {
       dut.io.req.bits.fmtOH.poke(FpFormatTable.fmtOHLit(OperandType.F32).U)
       dut.io.req.bits.rounding.poke(RoundingMode.Rne.U)
       dut.io.req.bits.sat.poke(false.B)
+      dut.io.req.bits.cond.poke(0.U)
       dut.io.req.bits.rs1Data.poke("h3f800000".U)
       dut.io.req.bits.rs2Data.poke("h40000000".U)
       dut.io.resp.valid.expect(false.B)
@@ -706,6 +744,54 @@ class FpuSpec extends AnyFlatSpec {
     )
     simulate(new Fpu) { dut =>
       runPipelined(dut, cases)
+    }
+  }
+
+  it should "compare all 12 float formats across all 16 conditions without triggering FMA pipeline" in {
+    val dirtyLow13 = BigInt("1fff", 16)
+    val dirtyHigh32 = BigInt("deadbeef00000000", 16)
+    simulate(new Fpu) { dut =>
+      dut.io.req.valid.poke(false.B)
+      dut.io.req.bits.fpOp.poke(FpOp.Cmp)
+      dut.io.req.bits.rounding.poke(0.U)
+      dut.io.req.bits.sat.poke(false.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+
+      for (spec <- FpFormatTable.specs) {
+        val values = boundaryValues(spec)
+        val dirtyMask =
+          if (spec.opType == OperandType.Tf32) dirtyHigh32 | dirtyLow13
+          else dirtyHigh32
+        dut.io.req.bits.fmtOH.poke(FpFormatTable.fmtOHLit(spec.opType).U)
+        for {
+          (a, i) <- values.zipWithIndex
+          (b, j) <- values.zipWithIndex
+        } {
+          val rs1 = if ((i & 1) == 1) a | dirtyMask else a
+          val rs2 = if ((j & 1) == 1) b | dirtyMask else b
+          dut.io.req.valid.poke((i == 0 && j == 0).B)
+          dut.io.req.bits.rs1Data.poke(rs1.U(64.W))
+          dut.io.req.bits.rs2Data.poke(rs2.U(64.W))
+          for (cond <- 0 until 16) {
+            dut.io.req.bits.cond.poke(cond.U)
+            val exp = refFpCmp(spec, cond, rs1, rs2)
+            val got = dut.io.cmpResult.peek().litToBoolean
+            assert(
+              got == exp,
+              f"cmp opType=${spec.opType} cond=$cond rs1=0x$rs1%x rs2=0x$rs2%x: got $got expected $exp"
+            )
+          }
+          dut.io.resp.valid.expect(false.B)
+          dut.clock.step()
+        }
+      }
+      dut.io.req.valid.poke(false.B)
+      for (_ <- 0 until 4) {
+        dut.io.resp.valid.expect(false.B)
+        dut.clock.step()
+      }
     }
   }
 }

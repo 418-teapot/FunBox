@@ -87,6 +87,7 @@ class Decoder extends Module {
       opcode: Int,
       typePat: BitPat,
       func: FuncType.Type,
+      fpOp: FpOp.Type = FpOp.Add,
       useImm: Option[Boolean],
       isStore: Option[Boolean],
       wbEn: Boolean,
@@ -104,6 +105,15 @@ class Decoder extends Module {
       BitPat(FuncType.None.litValue.U(FuncType.getWidth.W))
     override def genTable(p: InstPattern): BitPat =
       BitPat(p.func.litValue.U(FuncType.getWidth.W))
+  }
+
+  private object FpOpField extends DecodeField[InstPattern, UInt] {
+    override def name: String = "fpOp"
+    override def chiselType: UInt = UInt(FpOp.getWidth.W)
+    override def default: BitPat =
+      BitPat(FpOp.Add.litValue.U(FpOp.getWidth.W))
+    override def genTable(p: InstPattern): BitPat =
+      BitPat(p.fpOp.litValue.U(FpOp.getWidth.W))
   }
 
   private object UseImmField extends BoolDecodeField[InstPattern] {
@@ -164,6 +174,28 @@ class Decoder extends Module {
         useImm = Some(true),
         isStore = None,
         wbEn = true
+      ),
+      InstPattern(
+        Opcode.Cmp,
+        fpTypePat,
+        FuncType.Fpu,
+        fpOp = FpOp.Cmp,
+        useImm = Some(false),
+        isStore = None,
+        wbEn = false,
+        isCmp = true,
+        predWbEn = true
+      ),
+      InstPattern(
+        Opcode.Cmpi,
+        fpTypePat,
+        FuncType.Fpu,
+        fpOp = FpOp.Cmp,
+        useImm = Some(true),
+        isStore = None,
+        wbEn = false,
+        isCmp = true,
+        predWbEn = true
       )
     )
   }
@@ -226,6 +258,7 @@ class Decoder extends Module {
     patterns,
     Seq(
       FuncTypeField,
+      FpOpField,
       UseImmField,
       IsStoreField,
       WbEnField,
@@ -239,11 +272,12 @@ class Decoder extends Module {
   private val ctrl = table.decode(key)
 
   private val rawFunc = FuncType.safe(ctrl(FuncTypeField))._1
+  private val rawIsCmp = ctrl(IsCmpField)
   private val rawRounding = Format.RR.Rounding(w)
   private val validRounding =
     rawRounding >= RoundingMode.Rne.U && rawRounding <= RoundingMode.Rmm.U
-  private val fpInvalid = (rawFunc === FuncType.Fpu) && !validRounding
-  private val rawIsCmp = ctrl(IsCmpField)
+  private val fpInvalid =
+    (rawFunc === FuncType.Fpu) && !rawIsCmp && !validRounding
   private val rawCond = Format.CmpRR.Cond(w)
   private val rawPd = Format.CmpRR.Pd(w)
   private val validIntCond =
@@ -253,7 +287,7 @@ class Decoder extends Module {
   private val instInvalid = fpInvalid || cmpInvalid
 
   io.out.func := Mux(instInvalid, FuncType.None, rawFunc)
-  io.out.fpOp := FpOp.Add
+  io.out.fpOp := FpOp.safe(ctrl(FpOpField))._1
   io.out.fpFmtOH := FpFormatTable.encodeFmtOH(Format.RR.Type(w))
   io.out.opType := Format.RR.Type(w)
   io.out.rounding := rawRounding

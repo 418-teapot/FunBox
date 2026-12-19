@@ -52,6 +52,8 @@ class DecoderSpec extends AnyFlatSpec {
   //   imm=0xdeadbeef    = 0x0000_0000_dead_beef
   private val cmpiGolden = BigInt("0300c181deadbeef", 16)
 
+  private val allFloats = FpFormatTable.specs.map(_.opType)
+
   "Decoder" should "decode integer ADD and mask wbEn when rd == 0" in {
     simulate(new Decoder) { dut =>
       dut.io.word.poke(addGolden.U(64.W))
@@ -96,20 +98,6 @@ class DecoderSpec extends AnyFlatSpec {
   }
 
   it should "decode all 12 float ADD and ADDI with valid rounding into FuncType.Fpu and mask wbEn when rd == 0" in {
-    val allFloats = Seq(
-      OperandType.F32,
-      OperandType.Tf32,
-      OperandType.F16,
-      OperandType.Bf16,
-      OperandType.F8e8m0fnu,
-      OperandType.F8e5m2,
-      OperandType.F8e5m2fnuz,
-      OperandType.F8e4m3fn,
-      OperandType.F8e4m3fnuz,
-      OperandType.F6e3m2fn,
-      OperandType.F6e2m3fn,
-      OperandType.F4e2m1fn
-    )
     val validRoundings = Seq(
       RoundingMode.Rne,
       RoundingMode.Rtz,
@@ -184,20 +172,6 @@ class DecoderSpec extends AnyFlatSpec {
   }
 
   it should "downgrade invalid rounding, Bool, reserved type codes, and unknown opcodes to FuncType.None with wbEn = false" in {
-    val allFloats = Seq(
-      OperandType.F32,
-      OperandType.Tf32,
-      OperandType.F16,
-      OperandType.Bf16,
-      OperandType.F8e8m0fnu,
-      OperandType.F8e5m2,
-      OperandType.F8e5m2fnuz,
-      OperandType.F8e4m3fn,
-      OperandType.F8e4m3fnuz,
-      OperandType.F6e3m2fn,
-      OperandType.F6e2m3fn,
-      OperandType.F4e2m1fn
-    )
     val invalidRoundings = Seq(RoundingMode.None, 6, 7)
     val reservedTypes = Seq(20, 30)
 
@@ -399,8 +373,8 @@ class DecoderSpec extends AnyFlatSpec {
     }
   }
 
-  it should "downgrade integer CMP/CMPI with invalid cond and keep float CMP/CMPI as FuncType.None with predWbEn = false" in {
-    val invalidConds = Seq(
+  it should "decode all 12 float CMP/CMPI across all 16 conditions ignoring rounding, mask pt, and keep invalid int/Bool CMP as FuncType.None" in {
+    val invalidIntConds = Seq(
       Condition.False,
       Condition.Ord,
       Condition.Uno,
@@ -412,55 +386,99 @@ class DecoderSpec extends AnyFlatSpec {
       Condition.Une,
       Condition.True
     )
-    val floatTypes = Seq(OperandType.F32, OperandType.F16, OperandType.F8e4m3fn)
 
     simulate(new Decoder) { dut =>
-      for (cond <- invalidConds) {
-        for (
-          word <- Seq(
-            Encoding.encodeCmp(OperandType.U64, cond, pd = 1, rs1 = 2, rs2 = 3),
-            Encoding.encodeCmpi(
-              OperandType.S32,
-              cond,
-              pd = 1,
-              rs1 = 2,
-              imm = 5L
-            )
+      for {
+        cond <- invalidIntConds
+        word <- Seq(
+          Encoding.encodeCmp(OperandType.U64, cond, pd = 1, rs1 = 2, rs2 = 3),
+          Encoding.encodeCmpi(
+            OperandType.S32,
+            cond,
+            pd = 1,
+            rs1 = 2,
+            imm = 5L
           )
-        ) {
-          dut.io.word.poke(word.U(64.W))
-          dut.clock.step()
-          dut.io.out.func.expect(FuncType.None)
-          dut.io.out.wbEn.expect(false.B)
-          dut.io.out.predWbEn.expect(false.B)
-        }
+        )
+      } {
+        dut.io.word.poke(word.U(64.W))
+        dut.clock.step()
+        dut.io.out.func.expect(FuncType.None)
+        dut.io.out.isCmp.expect(false.B)
+        dut.io.out.wbEn.expect(false.B)
+        dut.io.out.predWbEn.expect(false.B)
       }
 
-      for (opType <- floatTypes) {
+      for (cond <- Seq(Condition.Oeq, Condition.Uno)) {
         for (
           word <- Seq(
             Encoding.encodeCmp(
-              opType,
-              Condition.Oeq,
+              OperandType.Bool,
+              cond,
               pd = 1,
               rs1 = 2,
               rs2 = 3
             ),
             Encoding.encodeCmpi(
-              opType,
-              Condition.Olt,
+              OperandType.Bool,
+              cond,
               pd = 1,
               rs1 = 2,
-              imm = 0x3f800000L
+              imm = 1L
             )
           )
         ) {
           dut.io.word.poke(word.U(64.W))
           dut.clock.step()
           dut.io.out.func.expect(FuncType.None)
+          dut.io.out.isCmp.expect(false.B)
           dut.io.out.wbEn.expect(false.B)
           dut.io.out.predWbEn.expect(false.B)
         }
+      }
+
+      for {
+        opType <- allFloats
+        cond <- 0 until 16
+      } {
+        val cmpWord = Encoding.encodeCmp(
+          opType = opType,
+          cond = cond,
+          pd = 2,
+          rs1 = 5,
+          rs2 = 6
+        )
+        dut.io.word.poke(cmpWord.U(64.W))
+        dut.clock.step()
+        dut.io.out.func.expect(FuncType.Fpu)
+        dut.io.out.fpOp.expect(FpOp.Cmp)
+        dut.io.out.fpFmtOH.expect(FpFormatTable.fmtOHLit(opType).U)
+        dut.io.out.isCmp.expect(true.B)
+        dut.io.out.cond.expect(cond.U)
+        dut.io.out.pd.expect(2.U)
+        dut.io.out.useImm.expect(false.B)
+        dut.io.out.wbEn.expect(false.B)
+        dut.io.out.predWbEn.expect(true.B)
+
+        val cmpiWord = Encoding.encodeCmpi(
+          opType = opType,
+          cond = cond,
+          pd = IsaConstants.PredTrue,
+          rs1 = 7,
+          imm = 0x3f800000L
+        )
+        dut.io.word.poke(cmpiWord.U(64.W))
+        dut.clock.step()
+        dut.io.out.func.expect(FuncType.Fpu)
+        dut.io.out.fpOp.expect(FpOp.Cmp)
+        dut.io.out.fpFmtOH.expect(FpFormatTable.fmtOHLit(opType).U)
+        dut.io.out.isCmp.expect(true.B)
+        dut.io.out.cond.expect(cond.U)
+        dut.io.out.pd.expect(IsaConstants.PredTrue.U)
+        dut.io.out.useImm.expect(true.B)
+        dut.io.out.imm.expect("h3f800000".U)
+        dut.io.out.wbEn.expect(false.B)
+        dut.io.out.predWbEn.expect(false.B)
       }
     }
   }

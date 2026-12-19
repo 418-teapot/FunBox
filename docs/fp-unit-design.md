@@ -23,7 +23,10 @@
 
 ### 支持操作
 
-`Fpu` 当前支持浮点加法操作（`FpOp.Add`），对应寄存器加法指令（`ADD`）与立即数加法指令（`ADDI`）。单元使用统一乘加核心执行 `A * (+1.0) + C`。
+`Fpu` 当前支持两类浮点操作（`FpOp`）：
+
+- **浮点加法（`FpOp.Add`）**：对应寄存器加法（`ADD`）与立即数加法（`ADDI`），由 4 级流水线乘加核心执行 `A * (+1.0) + C`。
+- **浮点比较（`FpOp.Cmp`）**：对应寄存器比较（`CMP`）与立即数比较（`CMPI`），复用双路 `FpUnpack` 输出并经组合模块 `FpCmp` 单周期完成比较，旁路 `FpFma` 流水线。
 
 ### 支持格式
 
@@ -60,7 +63,7 @@
 | `Rup` | 4 | 向正无穷舍入 |
 | `Rmm` | 5 | 向最近值舍入，中点远离零 |
 
-译码器将未在格式表中列出的浮点类型，以及超出 `1..5` 范围的舍入编码均标记为无效指令（`FuncType.None`，`wbEn = false`）。
+译码器将未在格式表中列出的浮点类型标记为无效指令（`FuncType.None`，`wbEn = false`，`predWbEn = false`）。舍入模式编码（`1..5`）仅对浮点 `ADD`/`ADDI`（`!isCmp`）校验；浮点 `CMP`/`CMPI` 不校验舍入字段，并开放全部 16 种 4 位 `[U, L, G, E]` 条件码（`0..15`）。
 
 ## 顶层接口与时序
 
@@ -68,25 +71,29 @@
 
 | 端口 | 方向 | 位宽 | 说明 |
 |---|---|---|---|
-| `req.valid` | 输入 | 1 | 请求有效信号 |
+| `req.valid` | 输入 | 1 | 请求有效信号（仅 `FpOp.Add` 在 `Core` 侧置高） |
 | `req.ready` | 输出 | 1 | 恒为高电平，单元支持每周期接收 1 笔请求 |
-| `req.bits.fpOp` | 输入 | `FpOp` | 浮点操作枚举，当前仅定义 `FpOp.Add` |
+| `req.bits.fpOp` | 输入 | `FpOp` | 浮点操作枚举（`FpOp.Add` 或 `FpOp.Cmp`） |
 | `req.bits.fmtOH` | 输入 | 12 | 译码级预生成的独热码 |
-| `req.bits.rounding` | 输入 | 3 | 舍入模式编码（`1..5`） |
-| `req.bits.sat` | 输入 | 1 | 有限值溢出饱和使能 |
+| `req.bits.rounding` | 输入 | 3 | 舍入模式编码（`1..5`，仅 `FpOp.Add` 使用） |
+| `req.bits.sat` | 输入 | 1 | 有限值溢出饱和使能（仅 `FpOp.Add` 使用） |
+| `req.bits.cond` | 输入 | 4 | 4 位 `[U, L, G, E]` 比较条件码（仅 `FpOp.Cmp` 使用） |
 | `req.bits.rs1Data` | 输入 | 64 | 第一源操作数 |
 | `req.bits.rs2Data` | 输入 | 64 | 第二源操作数（立即数指令已在核心侧完成零扩展） |
-| `resp.valid` | 输出 | 1 | 响应有效信号，在 `req` 握手后第 3 个时钟周期拉高 |
-| `resp.bits` | 输出 | 64 | 高位零扩展的 64 位浮点结果 |
+| `resp.valid` | 输出 | 1 | 响应有效信号，在 `FpOp.Add` 请求握手后第 3 个时钟周期拉高 |
+| `resp.bits` | 输出 | 64 | 高位零扩展的 64 位浮点加法结果 |
+| `cmpResult` | 输出 | 1 | 组合比较结果，直接由 `unpackA`、`unpackC` 与 `req.bits.cond` 驱动 |
 
-`Fpu` 包含 4 个组合流水线级与 3 级内部流水线寄存器（`s1Reg`、`s2Reg`、`s3Reg`），满吞吐量为每周期 1 条指令。
+`Fpu` 包含面向 `FpOp.Add` 的 4 级流水线（3 级内部寄存器 `s1Reg`、`s2Reg`、`s3Reg`，满吞吐量为每周期 1 笔请求）与面向 `FpOp.Cmp` 的纯组合比较旁路。`fma.io.valid` 仅在 `io.req.fire && (io.req.bits.fpOp === FpOp.Add)` 时拉高，因此浮点比较不触发 `FpFma` 流水线。
 
 ## 流水线结构
 
 ```mermaid
 flowchart LR
-  IN["req (rs1Data, rs2Data, fmtOH)"] --> UP["FpUnpack x2 + 常量 +1.0"]
-  UP --> S1["第一流水线级: FpFmaAlign (细移位 + cSticky)"]
+  IN["req (rs1Data, rs2Data, fmtOH)"] --> UP["FpUnpack x2"]
+  UP --> CMP["组合旁路: FpCmp"]
+  CMP --> CMPOUT["cmpResult (1-bit)"]
+  UP --> S1["第一流水线级: FpFmaAlign (+1.0, 细移位 + cSticky)"]
   S1 --> R1["s1Reg"]
   R1 --> S2["第二流水线级: FpFmaAddLza (粗移位 + 加减 || LZA)"]
   S2 --> R2["s2Reg"]
@@ -135,6 +142,14 @@ flowchart LR
 3. **1 位误差修正与粘滞位提取**：当 `!preNorm77(76) && canCorr` 为真时，模块置位 `needCorr`。模块用 `needCorr` 选出 `resExp`，仅对高 26 位执行 1 位移位选择，并归约 `preNorm77(49:0)` 与 `!needCorr` 时的 `preNorm77(50)` 生成 27 位临时有效尾数 `extSig`。
 4. **舍入标志提取**：模块按目标格式的 `fracBits` 从 `extSig` 提取 5 个单比特舍入标志（`lsb`、`guard`、`sticky`、`fracAllOnes`、`fracMaxMinusOne`），连同高 24 位有效尾数 `sig24`、指数与结果状态写入 `s3Reg`。
 
+### 组合比较旁路：`FpCmp`
+
+`FpCmp` 直接消费 `unpackA` 与 `unpackC` 的 `FpInternal` 输出及 4 位条件掩码 `cond`（`[bit3=U, bit2=L, bit1=G, bit0=E]`）：
+
+1. **NaN 与零判定**：`isU = a.isNaN || b.isNaN`；`bothZero = a.isZero && b.isZero`（保证 `+0.0 == -0.0`，而 `F8e8m0fnu` 的 `isZero` 恒为 `false`，`F8e4m3fnuz`/`F8e5m2fnuz` 的 `0x80` 映射至 `isNaN`）。
+2. **33 位无符号幅值保序比较**：构造 `magA = Cat(a.isInf, a.rawExp, a.sig)` 与 `magB = Cat(b.isInf, b.rawExp, b.sig)`，在全部 12 种格式（含次正规数、无符号 `F8e8m0fnu` 与无穷大）上严格保序，计算 `magEq = (magA === magB)` 与 `magLt = (magA < magB)`。
+3. **关系生成与掩码输出**：当 `!isU` 时，生成 `isE = !isU && (bothZero || ((a.sign === b.sign) && magEq))`、`isL = !isU && !bothZero && Mux(a.sign =/= b.sign, a.sign, !magEq && (a.sign ^ magLt))` 与 `isG = !isU && !isE && !isL`，最终输出 `(cond & Cat(isU, isL, isG, isE)).orR`。
+
 ### 第四流水线级：`FpRoundPack`
 
 1. **次正规识别与舍入加法**：第三流水线级已将结果指数钳位至 `minRawExp`。本级不包含次正规右移器，直接通过 `!sig24(23)` 识别次正规数。模块根据第三级传入的舍入标志与 `rounding` 计算 `roundUp`，计算 `sig24 + step25`，并并行判定正规数进位（`normCarry`）与次正规数升级（`subUpgraded`）。
@@ -163,26 +178,30 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  F["sFetch (1)"] --> D["sDecodeRead (1): 译码 fpFmtOH"]
+  F["sFetch (1)"] --> D["sDecodeRead (1): 译码 fpOp/fpFmtOH"]
   D --> R["sRegRead (1): 读寄存器 / 零扩展 imm"]
-  R --> E["sExecute (1): 发起 Fpu 请求"]
-  E --> W["sFpWait (3): 等待 resp.valid"]
+  R --> E["sExecute (1): Add 发请求 / Cmp 锁存 cmpResult"]
+  E -- "Add" --> W["sFpWait (3): 等待 resp.valid"]
   W --> T["sRetire (1): 写回与更新 PC"]
+  E -- "Cmp" --> T
 ```
 
-- **`sDecodeRead` 状态**：`Decoder` 将 5 位 `opType` 预译码为 12 位 `fpFmtOH`，并校验舍入模式编码，结果锁存至 `decReg`。
-- **`sRegRead` 状态**：`Core` 读取 `rs1` 与 `rs2`。当指令为浮点立即数加法（`decReg.func == Fpu && decReg.useImm`）时，`Core` 将 32 位立即数零扩展为 64 位并写入 `rs2DataReg`。
-- **`sExecute` 与 `sFpWait` 状态**：`Core` 在 `sExecute` 周期向 `Fpu` 发起请求并转入 `sFpWait`。3 个周期后 `resp.valid` 拉高，`Core` 锁存写回数据并转入 `sRetire`。
-- **指令延迟**：在单周期指令存储响应条件下，每条浮点指令的总执行时间为 8 个时钟周期。
+- **`sDecodeRead` 状态**：`Decoder` 将 5 位 `opType` 预译码为 12 位 `fpFmtOH` 并生成 `fpOp`（`Add`/`Cmp`）、`isCmp`、`cond` 与 `predWbEn`（`pd == pt` 时屏蔽）。仅针对非比较指令（`!isCmp`）校验舍入模式编码，结果锁存至 `decReg`。
+- **`sRegRead` 状态**：`Core` 读取 `rs1` 与 `rs2`。当指令为浮点立即数指令（`decReg.func == Fpu && decReg.useImm`，含 `ADDI` 与 `CMPI`）时，`Core` 将 32 位立即数零扩展为 64 位并写入 `rs2DataReg`。
+- **`sExecute` 与 `sFpWait` 状态**：
+  - **`FpOp.Add`（`!decReg.isCmp`）**：`Core` 在 `sExecute` 周期向 `Fpu` 发起请求并转入 `sFpWait`。3 个周期后 `resp.valid` 拉高，`Core` 锁存通用寄存器写回数据并转入 `sRetire`。
+  - **`FpOp.Cmp`（`decReg.isCmp`）**：`fpu.io.req.valid` 保持低电平，不进入 `sFpWait`；`Core` 在 `sExecute` 单周期直接锁存 `predWbValidReg` 与 `predWbDataReg`（来自 `fpu.io.cmpResult`）并转入 `sRetire`。
+- **指令延迟**：在单周期指令存储响应条件下，浮点 `ADD`/`ADDI` 总执行时间为 8 个时钟周期，浮点 `CMP`/`CMPI` 为 5 个时钟周期。
 
 ## 模块清单
 
 | 文件 | 模块 / 对象 | 职责 |
 |---|---|---|
-| `funbox/src/core/fpu/FpFormat.scala` | `FpOp`、`FpInternal`、`NanEncoding`、`FpFormatSpec`、`FpFormatTable` | 定义操作枚举、内部数据格式、静态格式规格表与表驱动查询工具 |
+| `funbox/src/core/fpu/FpFormat.scala` | `FpOp`、`FpInternal`、`NanEncoding`、`FpFormatSpec`、`FpFormatTable` | 定义操作枚举（`Add`、`Cmp`）、内部数据格式、静态格式规格表与表驱动查询工具 |
 | `funbox/src/core/fpu/FpUnpack.scala` | `FpUnpack` | 将 64 位输入解包为 `FpInternal` |
+| `funbox/src/core/fpu/FpCmp.scala` | `FpCmpIO`、`FpCmp` | 基于 `FpInternal` 与 4 位条件码执行组合浮点比较 |
 | `funbox/src/core/fpu/FpFma.scala` | `FpFmaAlign`、`FpFmaAddLza`、`FpFmaNorm`、`FpFma` | 实现 3 级流水线统一乘加核心（第一至第三流水线级） |
 | `funbox/src/core/fpu/FpRoundPack.scala` | `FpRoundPack` | 实现舍入、溢出/饱和处理与 64 位零扩展打包（第四流水线级） |
-| `funbox/src/core/fpu/Fpu.scala` | `FpuReq`、`FpuIO`、`Fpu` | 封装 4 级全流水浮点执行单元顶层接口 |
-| `funbox/src/core/Decoder.scala` | `Decoder` | 译码浮点指令、预生成 12 位 `fpFmtOH` 并过滤非法舍入与未支持格式 |
-| `funbox/src/core/Core.scala` | `Core` | 管理立即数零扩展、请求发起与 `sFpWait` 状态机等待 |
+| `funbox/src/core/fpu/Fpu.scala` | `FpuReq`、`FpuIO`、`Fpu` | 封装 4 级流水乘加核心与组合 `FpCmp` 旁路顶层接口 |
+| `funbox/src/core/Decoder.scala` | `Decoder` | 译码浮点 `ADD`/`ADDI` 与 `CMP`/`CMPI`，预生成 `fpFmtOH` 并校验格式与合法舍入 |
+| `funbox/src/core/Core.scala` | `Core` | 管理立即数零扩展、`Add` 请求/`sFpWait` 等待与 `Cmp` 单周期谓词写回 |

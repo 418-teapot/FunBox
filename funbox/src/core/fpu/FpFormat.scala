@@ -6,7 +6,7 @@ import funbox.isa._
 
 /** Floating-point operation selector for `Fpu`. */
 object FpOp extends ChiselEnum {
-  val Add = Value
+  val Add, Cmp = Value
 }
 
 /** Internal floating-point representation with 24-bit significand and raw
