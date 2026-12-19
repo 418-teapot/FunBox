@@ -8,10 +8,8 @@ import funbox.isa._
 class AluIO extends Bundle {
   val opType = Input(UInt(Format.RR.Type.width.W))
   val sat = Input(Bool())
-  val isAddi = Input(Bool())
   val rs1Data = Input(UInt(IsaConstants.Xlen.W))
   val rs2Data = Input(UInt(IsaConstants.Xlen.W))
-  val imm = Input(UInt(Format.RI.Imm.width.W))
   val result = Output(UInt(IsaConstants.Xlen.W))
 }
 
@@ -42,15 +40,8 @@ class Alu extends Module {
   private val indexedWidths = laneWidths.zipWithIndex
   private val ascWidths = indexedWidths.reverse
 
-  private val immExt = Mux(
-    signed,
-    Cat(Fill(32, io.imm(31)), io.imm),
-    Cat(0.U(32.W), io.imm)
-  )
-  private val rhsWord = Mux(io.isAddi, immExt, io.rs2Data)
-
-  // Single 64-bit adder: lower `w` bits of `rs1 + rhs` are independent of bits >= w.
-  private val sum = io.rs1Data + rhsWord
+  // Single 64-bit adder: lower `w` bits of `rs1 + rs2` are independent of bits >= w.
+  private val sum = io.rs1Data + io.rs2Data
 
   private def selectLaneSign(word: UInt): Bool = {
     MuxLookup(widthSel, word(laneWidths.head - 1))(
@@ -59,7 +50,7 @@ class Alu extends Module {
   }
 
   private val lhsSign = selectLaneSign(io.rs1Data)
-  private val rhsSign = selectLaneSign(rhsWord)
+  private val rhsSign = selectLaneSign(io.rs2Data)
   private val sumSign = selectLaneSign(sum)
 
   // Carry out of bit `w - 1` reconstructed from `(a, b, s)` at that bit position.

@@ -171,7 +171,8 @@ class CoreSpec extends AnyFlatSpec {
         rd = 6,
         rs1 = 1,
         imm = 0x70L
-      )
+      ),
+      Encoding.encodeAddi(OperandType.U64, rd = 7, rs1 = 0, imm = 0x80000000L)
     )
 
     val expected = Seq(
@@ -194,6 +195,13 @@ class CoreSpec extends AnyFlatSpec {
         wbValid = true,
         6,
         BigInt("ffffffffffffff83", 16)
+      ),
+      ExpectedRetire(
+        64L,
+        program(8),
+        wbValid = true,
+        7,
+        BigInt("80000000", 16)
       )
     )
 

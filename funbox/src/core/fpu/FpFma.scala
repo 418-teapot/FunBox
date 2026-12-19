@@ -153,16 +153,16 @@ class FpFmaAlign extends Module {
   }
 
   // `c.sig(k)` shifts out of the 76-bit window once `rawDiff >= 53 + k`.
-  // Precomputing the 23-bit prefix-OR of `c.sig` in parallel with `rawDiff`
-  // delivers `cSticky` directly from `s1Reg` to Stage 2's adder bit 0.
-  private val sigOrPrefix = VecInit(
-    (0 until stickyTableEntries).map(k => io.c.sig(k, 0).orR) ++
-      Seq.fill(32 - stickyTableEntries)(false.B)
-  )
+  // Rotate the 32-entry table by `stickyMinShift mod 32` so `shiftAmt(4, 0)`
+  // indexes directly without a serial subtractor after `rawDiff`.
+  private val sigOrPrefix = VecInit((0 until 32).map { idx =>
+    val k = Math.floorMod(idx - stickyMinShift, 32)
+    if (k < stickyTableEntries) io.c.sig(k, 0).orR else false.B
+  })
   private val shiftGeSticky = rawDiff >= stickyMinShift.S(11.W)
   private val shiftGe76 = rawDiff >= alignWindowBits.S(11.W)
-  private val stickyIdx = (rawDiff - stickyMinShift.S(11.W))(4, 0)
-  private val cLostSticky = Mux(shiftGeSticky, sigOrPrefix(stickyIdx), false.B)
+  private val cLostSticky =
+    Mux(shiftGeSticky, sigOrPrefix(shiftAmt(4, 0)), false.B)
   private val cSticky = !cAboveP && Mux(shiftGe76, !io.c.isZero, cLostSticky)
   private val prodWin =
     Mux(pUnderflows || cAboveP, 0.U(76.W), Cat(0.U(26.W), prod48, 0.U(2.W)))

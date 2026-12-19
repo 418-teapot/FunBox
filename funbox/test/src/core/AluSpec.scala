@@ -17,17 +17,21 @@ class AluSpec extends AnyFlatSpec {
 
   private def runCases(dut: Alu, cases: Seq[AluCase]): Unit = {
     cases.foreach { c =>
+      val signed = (c.opType & 1) != 0
+      val rhsWord = if (c.isAddi) {
+        val imm32 = c.rs2OrImm & BigInt("ffffffff", 16)
+        if (signed && imm32.testBit(31)) {
+          BigInt("ffffffff00000000", 16) | imm32
+        } else {
+          imm32
+        }
+      } else {
+        c.rs2OrImm
+      }
       dut.io.opType.poke(c.opType.U)
       dut.io.sat.poke(c.sat.B)
-      dut.io.isAddi.poke(c.isAddi.B)
       dut.io.rs1Data.poke(c.rs1.U(64.W))
-      if (c.isAddi) {
-        dut.io.rs2Data.poke(BigInt("deadbeefcafebabe", 16).U(64.W))
-        dut.io.imm.poke(c.rs2OrImm.U(32.W))
-      } else {
-        dut.io.rs2Data.poke(c.rs2OrImm.U(64.W))
-        dut.io.imm.poke(0.U(32.W))
-      }
+      dut.io.rs2Data.poke(rhsWord.U(64.W))
       dut.clock.step()
       dut.io.result.expect(c.expected.U(64.W))
     }

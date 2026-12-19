@@ -27,45 +27,40 @@ class RegFileIO extends Bundle {
   val ready = Output(Bool())
 }
 
-/** Mirrored dual-`SyncReadMem` GPR file for block RAM inference.
+/** Single 2R1W `SyncReadMem` GPR file plus predicate registers.
   *
-  * `r0` reads 0 and ignores writes; `pt` reads true and ignores writes.
+  * FPGA backends replicate the read ports into BSRAM; ASIC synthesis maps the
+  * single array to standard-cell registers without duplication. `r0` reads 0
+  * and ignores writes; `pt` reads true and ignores writes.
   */
 class RegFile extends Module {
   val io = IO(new RegFileIO)
 
-  // Two mirrored 1R1W memories let two simultaneous reads infer block RAM.
-
-  private val mem1 =
-    SyncReadMem(IsaConstants.GprCount, UInt(IsaConstants.Xlen.W))
-  private val mem2 =
+  private val mem =
     SyncReadMem(IsaConstants.GprCount, UInt(IsaConstants.Xlen.W))
 
   // Scrub GPR entries 1..63 to zero after reset so unread entries read 0
-  // without maintaining a per-register valid bitmask on the read path.
+  // while keeping the memory array reset-free for FPGA block RAM inference.
   private val clearing = RegInit(true.B)
   private val clearAddr = RegInit(1.U(IsaConstants.GprAddrWidth.W))
 
   io.ready := !clearing
 
-  // Synchronous read-enable: `rdata` is valid on the cycle after `ren` is high
-  // (undefined when `ren` is low, matching standard Chisel SyncReadMem/SRAM).
-  private val raw1 = mem1.read(io.raddr1, io.ren)
-  private val raw2 = mem2.read(io.raddr2, io.ren)
+  // Synchronous read-enable: `rdata` is valid on the cycle after `ren` is high.
+  private val raw1 = mem.read(io.raddr1, io.ren)
+  private val raw2 = mem.read(io.raddr2, io.ren)
   private val r1ZeroReg = RegEnable(io.raddr1 === 0.U, false.B, io.ren)
   private val r2ZeroReg = RegEnable(io.raddr2 === 0.U, false.B, io.ren)
 
   io.rdata1 := Mux(r1ZeroReg, 0.U, raw1)
   io.rdata2 := Mux(r2ZeroReg, 0.U, raw2)
 
-  // Single muxed write port preserves 1R1W block RAM inference.
   private val writeEn = clearing || (io.wen && io.waddr =/= 0.U)
   private val writeAddr = Mux(clearing, clearAddr, io.waddr)
   private val writeData = Mux(clearing, 0.U(IsaConstants.Xlen.W), io.wdata)
 
   when(writeEn) {
-    mem1.write(writeAddr, writeData)
-    mem2.write(writeAddr, writeData)
+    mem.write(writeAddr, writeData)
   }
 
   when(clearing) {

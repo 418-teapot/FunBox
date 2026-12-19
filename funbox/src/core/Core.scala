@@ -58,10 +58,8 @@ class Core extends Module {
 
   alu.io.opType := decReg.opType
   alu.io.sat := decReg.sat
-  alu.io.isAddi := decReg.useImm
   alu.io.rs1Data := rs1DataReg
   alu.io.rs2Data := rs2DataReg
-  alu.io.imm := decReg.imm
 
   fpu.io.req.valid := (state === State.sExecute) && (decReg.func === FuncType.Fpu)
   fpu.io.req.bits.fpOp := decReg.fpOp
@@ -119,12 +117,14 @@ class Core extends Module {
       }
     }
     is(State.sRegRead) {
+      val aluImmSign =
+        (decReg.func === FuncType.Alu) && decReg.opType(0) && decReg.imm(31)
+      val immWord = Cat(Fill(32, aluImmSign), decReg.imm)
+      val useImmReg =
+        decReg.useImm &&
+          (decReg.func === FuncType.Alu || decReg.func === FuncType.Fpu)
       rs1DataReg := regFile.io.rdata1
-      rs2DataReg := Mux(
-        (decReg.func === FuncType.Fpu) && decReg.useImm,
-        Cat(0.U(32.W), decReg.imm),
-        regFile.io.rdata2
-      )
+      rs2DataReg := Mux(useImmReg, immWord, regFile.io.rdata2)
       state := State.sExecute
     }
     is(State.sExecute) {
