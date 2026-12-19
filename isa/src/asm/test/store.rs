@@ -21,43 +21,43 @@ fn assembled(
 fn documented_stores_round_trip() -> TestResult {
     let cases = [
         (
-            "@p0 store.gpr.global.u32.wb [r2+4], r1",
-            "@p0 store.gpr.global.u32 [r2+4], r1",
+            "@p0 global[r2+4] = store.wb r1 : u32",
+            "@p0 global[r2+4] = store r1 : u32",
             0x021a_8002_0400_0004_u64,
         ),
         (
-            "store.gpr.global.u32 [r2+4], r1",
-            "store.gpr.global.u32 [r2+4], r1",
+            "global[r2+4] = store r1 : u32",
+            "global[r2+4] = store r1 : u32",
             0x021a_f002_0400_0004,
         ),
         (
-            "@pt store.gpr.global.s32.wb [r2+4], r1",
-            "store.gpr.global.u32 [r2+4], r1",
+            "@pt global[r2+4] = store.wb r1 : s32",
+            "global[r2+4] = store r1 : u32",
             0x021a_f002_0400_0004,
         ),
         (
-            "@p0 store.gpr.global.u32.cg [r2+4], r1",
-            "@p0 store.gpr.global.u32.cg [r2+4], r1",
+            "@p0 global[r2+4] = store.cg r1 : u32",
+            "@p0 global[r2+4] = store.cg r1 : u32",
             0x0218_8002_0400_0004,
         ),
         (
-            "store.gpr.global.u64.wt [r1], r2",
-            "store.gpr.global.u64.wt [r1], r2",
+            "global[r1] = store.wt r2 : u64",
+            "global[r1] = store.wt r2 : u64",
             0x021f_7001_0800_0000,
         ),
         (
-            "@pt store.gpr.local.s64.wt [r62-1], r63",
-            "store.gpr.local.u64.wt [r62-1], r63",
+            "@pt local[r62-1] = store.wt r63 : s64",
+            "local[r62-1] = store.wt r63 : u64",
             0x023f_703e_fcff_ffff,
         ),
         (
-            "@p0 store.gpr.generic.u8 [r0], r0",
-            "@p0 store.gpr.generic.u8 [r0], r0",
+            "@p0 generic[r0] = store r0 : u8",
+            "@p0 generic[r0] = store r0 : u8",
             0x0202_8000_0000_0000,
         ),
         (
-            "@p6 store.gpr.shared.u16.cs [r8+8388607], r7",
-            "@p6 store.gpr.shared.u16.cs [r8+8388607], r7",
+            "@p6 shared[r8+8388607] = store.cs r7 : u16",
+            "@p6 shared[r8+8388607] = store.cs r7 : u16",
             0x0225_6008_1c7f_ffff,
         ),
     ];
@@ -100,14 +100,14 @@ fn store_types_encode_width_and_normalize_to_unsigned() -> TestResult {
     ];
 
     for (written, canonical, width_code) in cases {
-        let text = format!("@p0 store.gpr.generic.{written} [r2], r1");
+        let text = format!("@p0 generic[r2] = store r1 : {written}");
         let instruction = assembled(&text)?;
         let word = 0x0202_8000_0000_0000 | width_code << 50 | 2 << 32 | 1 << 26;
 
         assert_eq!(instruction.word(), word, "{text:?}");
         assert_eq!(
             asm::text(&instruction),
-            format!("@p0 store.gpr.generic.{canonical} [r2], r1")
+            format!("@p0 generic[r2] = store r1 : {canonical}")
         );
     }
 
@@ -118,38 +118,48 @@ fn store_types_encode_width_and_normalize_to_unsigned() -> TestResult {
 fn invalid_store_modifiers_report_column() -> TestResult {
     let cases = [
         (
-            "@p0 store.gpr.const.u32 [r2], r1",
-            15,
+            "@p0 const[r2] = store r1 : u32",
+            5,
             Kind::UnsupportedSpace("const".to_owned()),
         ),
         (
-            "@p0 store.gpr.param.u32 [r2], r1",
-            15,
+            "@p0 param[r2] = store r1 : u32",
+            5,
             Kind::UnsupportedSpace("param".to_owned()),
         ),
         (
-            "@p0 store.gpr.global.u32.ca [r2], r1",
-            26,
+            "@p0 [r2] = store r1 : u32",
+            5,
+            Kind::Expected("an address space".to_owned()),
+        ),
+        (
+            "[r2] = store r1 : u32",
+            1,
+            Kind::Expected("an address space".to_owned()),
+        ),
+        (
+            "@p0 global[r2] = store.ca r1 : u32",
+            24,
             Kind::UnsupportedCache("ca".to_owned()),
         ),
         (
-            "@p0 store.gpr.global.u32.lu [r2], r1",
-            26,
+            "@p0 global[r2] = store.lu r1 : u32",
+            24,
             Kind::UnsupportedCache("lu".to_owned()),
         ),
         (
-            "@p0 store.gpr.global.u32.cv [r2], r1",
-            26,
+            "@p0 global[r2] = store.cv r1 : u32",
+            24,
             Kind::UnsupportedCache("cv".to_owned()),
         ),
         (
-            "@p0 store.gpr.generic.bool [r2], r1",
-            23,
+            "@p0 generic[r2] = store r1 : bool",
+            30,
             Kind::UnsupportedType("bool".to_owned()),
         ),
         (
-            "@p0 store.gpr.generic.f4e2m1fn [r2], r1",
-            23,
+            "@p0 generic[r2] = store r1 : f4e2m1fn",
+            30,
             Kind::UnsupportedType("f4e2m1fn".to_owned()),
         ),
     ];

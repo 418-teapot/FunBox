@@ -12,7 +12,7 @@ fn default_max_cycles_saturates_on_extreme_delay() {
 
 #[test]
 fn compare_step_reports_clear_diagnostics_on_mismatch() {
-    let inst = asm::assemble("add.gpr.u64 r1, r0, 0x5\n")
+    let inst = asm::assemble("r1 = add r0, 0x5 : u64\n")
         .unwrap_or_else(|e| unreachable!("valid asm: {e}"))[0];
     let exp = Step {
         step: 0,
@@ -45,6 +45,6 @@ fn compare_step_reports_clear_diagnostics_on_mismatch() {
     let msg = err.err().unwrap_or_default();
     assert!(msg.contains("step 0"));
     assert!(msg.contains("cycle 5"));
-    assert!(msg.contains("add.gpr.u64 r1, r0, 0x00000005"));
+    assert!(msg.contains("r1 = add r0, 0x00000005 : u64"));
     assert!(msg.contains("wbData mismatch"));
 }

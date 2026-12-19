@@ -1,40 +1,40 @@
 # RUN: %fun-as %s -o %t.bin
 # RUN: %fun-emu diff %t.bin
 
-add.gpr.u64      r1,  r0,  0x00000000
-add.gpr.u64      r2,  r0,  0x7fffffff
-add.gpr.u64      r3,  r0,  0x80000000
-add.gpr.u64      r4,  r0,  0xffffffff
-add.gpr.s64      r5,  r0,  0x7fffffff
-add.gpr.s64      r6,  r0,  0x80000000
-add.gpr.s64      r7,  r0,  0xffffffff
-add.gpr.u64      r8,  r4,  r4
-add.gpr.u64.sat  r9,  r6,  r6
-add.gpr.s64      r10, r6,  r7
-add.gpr.s64.sat  r11, r6,  r6
-add.gpr.u32      r12, r2,  0x1
-add.gpr.u32.sat  r13, r4,  0x1
-add.gpr.u32      r14, r2,  r3
-add.gpr.u32.sat  r15, r2,  r3
-add.gpr.s32      r16, r2,  0x1
-add.gpr.s32.sat  r17, r2,  0x1
-add.gpr.s32      r18, r6,  r6
-add.gpr.s32.sat  r19, r6,  r6
-add.gpr.u16      r20, r0,  0x0001ffff
-add.gpr.u16.sat  r21, r20, 0x1
-add.gpr.u16      r22, r20, r20
-add.gpr.u16.sat  r23, r20, r20
-add.gpr.s16      r24, r0,  0x7fff
-add.gpr.s16.sat  r25, r24, 0x1
-add.gpr.s16      r26, r24, r24
-add.gpr.s16.sat  r27, r24, r24
-add.gpr.u8       r28, r0,  0xff
-add.gpr.u8.sat   r29, r28, 0x1
-add.gpr.u8       r30, r28, r28
-add.gpr.u8.sat   r31, r28, r28
-add.gpr.s8       r32, r0,  0x7f
-add.gpr.s8.sat   r33, r32, 0x1
-add.gpr.s8       r34, r32, r32
-add.gpr.s8.sat   r35, r32, r32
-add.gpr.s8       r0,  r32, 0x1
-add.gpr.u64      r36, r0,  r7
+r1  = add r0,  0x00000000 : u64
+r2  = add r0,  0x7fffffff : u64
+r3  = add r0,  0x80000000 : u64
+r4  = add r0,  0xffffffff : u64
+r5  = add r0,  0x7fffffff : s64
+r6  = add r0,  0x80000000 : s64
+r7  = add r0,  0xffffffff : s64
+r8  = add r4,  r4 : u64
+r9  = add.sat r6,  r6 : u64
+r10 = add r6,  r7 : s64
+r11 = add.sat r6,  r6 : s64
+r12 = add r2,  0x1 : u32
+r13 = add.sat r4,  0x1 : u32
+r14 = add r2,  r3 : u32
+r15 = add.sat r2,  r3 : u32
+r16 = add r2,  0x1 : s32
+r17 = add.sat r2,  0x1 : s32
+r18 = add r6,  r6 : s32
+r19 = add.sat r6,  r6 : s32
+r20 = add r0,  0x0001ffff : u16
+r21 = add.sat r20, 0x1 : u16
+r22 = add r20, r20 : u16
+r23 = add.sat r20, r20 : u16
+r24 = add r0,  0x7fff : s16
+r25 = add.sat r24, 0x1 : s16
+r26 = add r24, r24 : s16
+r27 = add.sat r24, r24 : s16
+r28 = add r0,  0xff : u8
+r29 = add.sat r28, 0x1 : u8
+r30 = add r28, r28 : u8
+r31 = add.sat r28, r28 : u8
+r32 = add r0,  0x7f : s8
+r33 = add.sat r32, 0x1 : s8
+r34 = add r32, r32 : s8
+r35 = add.sat r32, r32 : s8
+r0  = add r32, 0x1 : s8
+r36 = add r0,  r7 : u64

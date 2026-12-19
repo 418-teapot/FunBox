@@ -41,29 +41,29 @@
 # RUN: cmp %t.iss.min_off.bin %t.emu.min_off.bin
 # RUN: cmp %t.iss.max_off.bin %t.emu.max_off.bin
 
-add.gpr.u64      r1, r0, 0x1000
-add.gpr.u64      r5, r0, 0x80000000
-add.gpr.u64      r6, r5, r5
-@pt load.gpr.const.u8.ca     r10, [r1]
-@pt load.gpr.const.s8.cg     r11, [r1]
-@pt load.gpr.const.u16.cs    r12, [r1+2]
-@pt load.gpr.const.s16.lu    r13, [r1+2]
-@pt load.gpr.const.u32.cv    r14, [r1+4]
-@pt load.gpr.const.s32.ca    r15, [r1+4]
-@pt load.gpr.const.u64.ca    r16, [r1]
-@pt load.gpr.param.u64.cg    r17, [r1]
-@pt store.gpr.generic.u64.wb [r1], r16
-@pt store.gpr.global.u32.cg  [r1], r17
-@pt store.gpr.shared.u16.cs  [r1+2], r17
-@pt store.gpr.local.u8.wt    [r1+7], r17
-@pt load.gpr.generic.u64.ca  r18, [r1]
-@pt load.gpr.global.u32.ca   r19, [r1]
-@pt load.gpr.shared.u16.ca   r20, [r1+2]
-@pt load.gpr.local.s8.ca     r21, [r1+7]
-@p0 store.gpr.generic.u64.wb [r1], r0
-@p0 load.gpr.generic.u64.ca  r18, [r1]
-@pt load.gpr.generic.u64.ca  r0, [r1]
-@pt store.gpr.shared.u8.wb   [r6-8388608], r17
-@pt store.gpr.shared.u8.wt   [r6+8388607], r16
-@pt load.gpr.shared.s8.ca    r22, [r6-8388608]
-@pt load.gpr.shared.s8.cg    r23, [r6+8388607]
+r1  = add r0, 0x1000 : u64
+r5  = add r0, 0x80000000 : u64
+r6  = add r5, r5 : u64
+@pt r10 = load.ca const[r1] : u8
+@pt r11 = load.cg const[r1] : s8
+@pt r12 = load.cs const[r1+2] : u16
+@pt r13 = load.lu const[r1+2] : s16
+@pt r14 = load.cv const[r1+4] : u32
+@pt r15 = load.ca const[r1+4] : s32
+@pt r16 = load.ca const[r1] : u64
+@pt r17 = load.cg param[r1] : u64
+@pt generic[r1] = store.wb r16 : u64
+@pt global[r1] = store.cg r17 : u32
+@pt shared[r1+2] = store.cs r17 : u16
+@pt local[r1+7] = store.wt r17 : u8
+@pt r18 = load.ca generic[r1] : u64
+@pt r19 = load.ca global[r1] : u32
+@pt r20 = load.ca shared[r1+2] : u16
+@pt r21 = load.ca local[r1+7] : s8
+@p0 generic[r1] = store.wb r0 : u64
+@p0 r18 = load.ca generic[r1] : u64
+@pt r0 = load.ca generic[r1] : u64
+@pt shared[r6-8388608] = store.wb r17 : u8
+@pt shared[r6+8388607] = store.wt r16 : u8
+@pt r22 = load.ca shared[r6-8388608] : s8
+@pt r23 = load.cg shared[r6+8388607] : s8

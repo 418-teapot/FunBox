@@ -1,4 +1,4 @@
-# RUN: printf 'add.gpr.u64 r1, r0, 0x00000005\n' > %t.program.asm
+# RUN: printf 'r1 = add r0, 0x00000005 : u64\n' > %t.program.asm
 # RUN: %fun-as %t.program.asm -o %t.program.bin
 # RUN: head -c 4 %t.program.bin > %t.truncated.bin
 # RUN: cp %t.program.bin %t.invalid.bin

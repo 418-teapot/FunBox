@@ -7,8 +7,8 @@ use crate::{RoundingMode, Type};
 fn the_binary_form_holds_the_words_least_significant_byte_first() -> TestResult
 {
     let instructions = crate::asm::assemble(
-        "add.gpr.u64 r1, r2, r3\nadd.gpr.u64 r1, r2, 0xdeadbeef\n\
-         @p0 load.gpr.global.s32.ca r1, [r2+4]",
+        "r1 = add r2, r3 : u64\nr1 = add r2, 0xdeadbeef : u64\n\
+         @p0 r1 = load.ca global[r2+4] : s32",
     )?;
     let bytes = bytecode::encode(&instructions);
 
@@ -44,7 +44,7 @@ fn the_binary_form_holds_the_words_least_significant_byte_first() -> TestResult
 fn a_word_that_is_no_instruction_states_its_offset_and_its_bits() -> TestResult
 {
     let mut bytes =
-        bytecode::encode(&crate::asm::assemble("add.gpr.u64 r1, r2, r3")?);
+        bytecode::encode(&crate::asm::assemble("r1 = add r2, r3 : u64")?);
     bytes.extend_from_slice(&u64::MAX.to_le_bytes());
 
     assert_eq!(
@@ -84,7 +84,7 @@ fn an_unmapped_type_does_not_decode() -> TestResult {
 #[test]
 fn a_partial_word_states_its_offset() -> TestResult {
     let mut bytes =
-        bytecode::encode(&crate::asm::assemble("add.gpr.u64 r1, r2, r3")?);
+        bytecode::encode(&crate::asm::assemble("r1 = add r2, r3 : u64")?);
     bytes.extend_from_slice(&[0_u8; 4]);
 
     assert_eq!(

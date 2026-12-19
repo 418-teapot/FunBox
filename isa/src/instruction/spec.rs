@@ -99,7 +99,7 @@ const fn field(
 /// The two-register format: `rd` receives the sum of `rs1` and `rs2`.
 static FORMAT_RR: FormatSpec = FormatSpec {
     name: "RR",
-    assembly: "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {rs2}",
+    assembly: "{rd} = {name}{rounding}{sat} {rs1}, {rs2} : {type}",
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("type", 54, 50, FieldKind::Type),
@@ -117,7 +117,7 @@ static FORMAT_RR: FormatSpec = FormatSpec {
 /// The register-immediate format: `rd` receives the sum of `rs1` and `imm`.
 static FORMAT_RI: FormatSpec = FormatSpec {
     name: "RI",
-    assembly: "{name}.gpr.{type}{rounding}{sat} {rd}, {rs1}, {imm}",
+    assembly: "{rd} = {name}{rounding}{sat} {rs1}, {imm} : {type}",
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("type", 54, 50, FieldKind::Type),
@@ -134,7 +134,7 @@ static FORMAT_RI: FormatSpec = FormatSpec {
 /// The load format: `rd` receives memory at `base + offset` in `space`.
 static FORMAT_LOAD: FormatSpec = FormatSpec {
     name: "Load",
-    assembly: "@{pred} {name}.gpr.{space}.{access_type}{cache} {rd}, {address}",
+    assembly: "@{pred} {rd} = {name}{cache} {address} : {access_type}",
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("space", 54, 52, FieldKind::Space),
@@ -158,6 +158,7 @@ static FORMAT_LOAD: FormatSpec = FormatSpec {
         ElementSpec {
             label: "address",
             kind: ElementKind::Address {
+                space: "space",
                 base: "base",
                 offset: "offset",
             },
@@ -168,7 +169,7 @@ static FORMAT_LOAD: FormatSpec = FormatSpec {
 /// The store format: `rs` is stored to memory at `base + offset` in `space`.
 static FORMAT_STORE: FormatSpec = FormatSpec {
     name: "Store",
-    assembly: "@{pred} {name}.gpr.{space}.{type}{cache} {address}, {rs}",
+    assembly: "@{pred} {address} = {name}{cache} {rs} : {type}",
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("space", 54, 52, FieldKind::Space),
@@ -192,6 +193,7 @@ static FORMAT_STORE: FormatSpec = FormatSpec {
         ElementSpec {
             label: "address",
             kind: ElementKind::Address {
+                space: "space",
                 base: "base",
                 offset: "offset",
             },

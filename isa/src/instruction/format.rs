@@ -93,9 +93,10 @@ pub struct FormatSpec {
     ///
     /// `{name}` stands for the mnemonic of the instruction, each other
     /// placeholder for a field or an [`ElementSpec`] of
-    /// [`elements`](Self::elements). A blank separates the mnemonic from the
-    /// operands, which commas separate, and a run of blanks counts as one
-    /// space.
+    /// [`elements`](Self::elements). Templates may carry an optional leading
+    /// `@{pred} ` prefix, an optional `{lhs} = ` assignment before `{name}`,
+    /// modifiers attached to `{name}`, comma-separated operands, and an
+    /// optional ` : {type}` suffix. A run of blanks counts as one space.
     pub assembly: &'static str,
     /// The fields of the format, by decreasing significance.
     pub fields: &'static [FieldSpec],
@@ -115,6 +116,8 @@ pub enum ElementKind {
     },
     /// A memory address.
     Address {
+        /// The field that carries the address space.
+        space: &'static str,
         /// The field that carries the base register.
         base: &'static str,
         /// The field that carries the signed byte offset.
@@ -138,8 +141,16 @@ impl ElementKind {
                 width,
                 extension: None,
             } => vec![(width, FieldKind::Width)],
-            Self::Address { base, offset } => {
-                vec![(base, FieldKind::Gpr), (offset, FieldKind::Offset)]
+            Self::Address {
+                space,
+                base,
+                offset,
+            } => {
+                vec![
+                    (space, FieldKind::Space),
+                    (base, FieldKind::Gpr),
+                    (offset, FieldKind::Offset),
+                ]
             }
         }
     }

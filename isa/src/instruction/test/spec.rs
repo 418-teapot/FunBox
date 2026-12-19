@@ -13,18 +13,40 @@ enum SyntaxToken {
     Element(ElementKind),
 }
 
+fn push_literal_tokens(tokens: &mut Vec<SyntaxToken>, text: &'static str) {
+    let mut start = 0;
+    let mut blank = None;
+
+    for (index, character) in text.char_indices() {
+        let is_blank = character.is_whitespace();
+
+        if blank.is_some_and(|previous| previous != is_blank) {
+            if blank == Some(true) {
+                tokens.push(SyntaxToken::Blank);
+            } else {
+                tokens.push(SyntaxToken::Literal(&text[start..index]));
+            }
+            start = index;
+        }
+
+        blank = Some(is_blank);
+    }
+
+    if let Some(is_blank) = blank {
+        if is_blank {
+            tokens.push(SyntaxToken::Blank);
+        } else {
+            tokens.push(SyntaxToken::Literal(&text[start..]));
+        }
+    }
+}
+
 fn assembly_signature(spec: &InstructionSpec) -> Vec<SyntaxToken> {
     let mut tokens = Vec::new();
     let mut rest = spec.format.assembly;
 
     while let Some((before, after)) = rest.split_once('{') {
-        if !before.is_empty() {
-            if before.contains(char::is_whitespace) {
-                tokens.push(SyntaxToken::Blank);
-            } else {
-                tokens.push(SyntaxToken::Literal(before));
-            }
-        }
+        push_literal_tokens(&mut tokens, before);
 
         let Some((label, tail)) = after.split_once('}') else {
             break;
@@ -46,18 +68,23 @@ fn assembly_signature(spec: &InstructionSpec) -> Vec<SyntaxToken> {
         rest = tail;
     }
 
-    if !rest.is_empty() {
-        tokens.push(SyntaxToken::Literal(rest));
+    push_literal_tokens(&mut tokens, rest);
+
+    // Strip only the optional leading `@{pred} ` prefix so an omitted
+    // predicate cannot mask an ambiguity, while keeping the LHS and `=`.
+    if matches!(
+        tokens.as_slice(),
+        [
+            SyntaxToken::Literal("@"),
+            SyntaxToken::Field(FieldKind::Predicate),
+            SyntaxToken::Blank,
+            ..
+        ]
+    ) {
+        tokens.drain(..3);
     }
 
-    // Start from `{name}` so an optional leading predicate cannot mask an
-    // ambiguity when the predicate prefix is omitted.
-    let name_pos = tokens
-        .iter()
-        .position(|token| *token == SyntaxToken::Name)
-        .unwrap_or(0);
-
-    tokens.split_off(name_pos)
+    tokens
 }
 
 /// The name, width and kind the ISA must state for one field.
@@ -243,4 +270,23 @@ fn the_isa_holds_the_documented_instructions() {
         ["add", "add", "load", "store"],
         "the instructions of the ISA"
     );
+}
+
+#[test]
+fn assembly_signatures_cover_lhs_and_punctuation() -> TestResult {
+    let load = spec("load")?;
+    let store = spec("store")?;
+    let load_sig = assembly_signature(load);
+    let store_sig = assembly_signature(store);
+
+    assert!(load_sig.contains(&SyntaxToken::Literal("=")));
+    assert!(load_sig.contains(&SyntaxToken::Literal(":")));
+    assert_eq!(load_sig[0], SyntaxToken::Field(FieldKind::Gpr));
+    assert!(matches!(
+        store_sig[0],
+        SyntaxToken::Element(ElementKind::Address { .. })
+    ));
+    assert_ne!(load_sig, store_sig);
+
+    Ok(())
 }

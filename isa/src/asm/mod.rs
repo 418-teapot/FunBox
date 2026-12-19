@@ -115,8 +115,15 @@ fn find_templates<'a>(
     templates: &'a [Template],
     cursor: &Cursor<'_>,
 ) -> Result<(&'static str, Vec<&'a Template>), (usize, SourceErrorKind)> {
-    let start = cursor.pos();
     let mut probe = cursor.clone();
+
+    if probe.rest().contains('=') {
+        let _ = probe.take_while(|character| character != '=');
+        let _ = probe.eat("=");
+        probe.skip_blanks();
+    }
+
+    let start = probe.pos();
     let name = probe.take_while(is_name_char);
 
     if name.is_empty() {

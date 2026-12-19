@@ -3,8 +3,8 @@
 # RUN: cp %t.sentinel.exp %t.sentinel.jsonl
 # RUN: printf 'dump-sentinel\n' > %t.dump_sentinel.exp
 # RUN: cp %t.dump_sentinel.exp %t.dump_sentinel.bin
-# RUN: printf 'store.gpr.global.u32 [r0+8192], r0\n' > %t.unmapped.asm
-# RUN: printf 'store.gpr.global.u32 [r0+4096], r0\n' > %t.valid.asm
+# RUN: printf 'global[r0+8192] = store r0 : u32\n' > %t.unmapped.asm
+# RUN: printf 'global[r0+4096] = store r0 : u32\n' > %t.valid.asm
 # RUN: %fun-as %t.unmapped.asm -o %t.unmapped.bin
 # RUN: %fun-as %t.valid.asm -o %t.valid.bin
 # RUN: %not %fun-iss %t.unmapped.bin --mem global:0x1000=%t.data.bin --dump-mem global:0x1000:4=%t.dump_sentinel.bin -o %t.sentinel.jsonl 2>&1 | %FileCheck %s --check-prefix=UNMAPPED

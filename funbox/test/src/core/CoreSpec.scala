@@ -309,7 +309,7 @@ class CoreSpec extends AnyFlatSpec {
       Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 0x100L),
       // 1: r2 = 0x123480ff
       Encoding.encodeAddi(OperandType.U64, rd = 2, rs1 = 0, imm = 0x123480ffL),
-      // 2: @pt store.gpr.global.u16.wt [r1 + 2], r2  (value 0x80ff @ 0x102)
+      // 2: @pt global[r1+2] = store.wt r2 : u16  (value 0x80ff @ 0x102)
       Encoding.encodeStore(
         space = AddressSpace.Global,
         width = AccessWidth.W16,
@@ -319,7 +319,7 @@ class CoreSpec extends AnyFlatSpec {
         rs = 2,
         offset = 2
       ),
-      // 3: @p0 store.gpr.global.u32.wb [r1 + 0], r2  (pred false -> skipped)
+      // 3: @p0 global[r1+0] = store.wb r2 : u32  (pred false -> skipped)
       Encoding.encodeStore(
         space = AddressSpace.Global,
         width = AccessWidth.W32,
@@ -329,7 +329,7 @@ class CoreSpec extends AnyFlatSpec {
         rs = 2,
         offset = 0
       ),
-      // 4: @pt load.gpr.global.s8.cg r3, [r1 + 2] (raw=0xff, wbData=-1)
+      // 4: @pt r3 = load.cg global[r1+2] : s8 (raw=0xff, wbData=-1)
       Encoding.encodeLoad(
         space = AddressSpace.Global,
         width = AccessWidth.W8,
@@ -340,7 +340,7 @@ class CoreSpec extends AnyFlatSpec {
         ext = Extension.Sign,
         offset = 2
       ),
-      // 5: @pt load.gpr.global.s16.ca r4, [r1 + 2] (raw=0x80ff, wbData=0xffffffffffff80ff)
+      // 5: @pt r4 = load.ca global[r1+2] : s16 (raw=0x80ff, wbData=0xffffffffffff80ff)
       Encoding.encodeLoad(
         space = AddressSpace.Global,
         width = AccessWidth.W16,
@@ -351,7 +351,7 @@ class CoreSpec extends AnyFlatSpec {
         ext = Extension.Sign,
         offset = 2
       ),
-      // 6: @p0 load.gpr.global.u16.ca r3, [r1 + 2] (pred false -> skipped, r3 keeps -1)
+      // 6: @p0 r3 = load.ca global[r1+2] : u16 (pred false -> skipped, r3 keeps -1)
       Encoding.encodeLoad(
         space = AddressSpace.Global,
         width = AccessWidth.W16,
@@ -362,7 +362,7 @@ class CoreSpec extends AnyFlatSpec {
         ext = Extension.Zero,
         offset = 2
       ),
-      // 7: @pt load.gpr.global.u8.ca r0, [r1 + 3] (performs read memValue=0x80, drops wb)
+      // 7: @pt r0 = load.ca global[r1+3] : u8 (performs read memValue=0x80, drops wb)
       Encoding.encodeLoad(
         space = AddressSpace.Global,
         width = AccessWidth.W8,
@@ -375,7 +375,7 @@ class CoreSpec extends AnyFlatSpec {
       ),
       // 8: r5 = r0 + r3 (verify r0 still 0 and r3 still -1)
       Encoding.encodeAdd(OperandType.U64, rd = 5, rs1 = 0, rs2 = 3),
-      // 9: @pt load.gpr.shared.u8.lu r6, [r1 - 4] (negative offset -> 0xfc)
+      // 9: @pt r6 = load.lu shared[r1-4] : u8 (negative offset -> 0xfc)
       Encoding.encodeLoad(
         space = AddressSpace.Shared,
         width = AccessWidth.W8,

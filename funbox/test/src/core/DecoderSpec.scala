@@ -8,7 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class DecoderSpec extends AnyFlatSpec {
   // Independent golden instruction encodings verified against isa/src/instruction/spec.rs:
-  // add.gpr.s32.sat r5, r12, r29:
+  // r5 = add.sat r12, r29 : s32:
   //   opcode=0x01 << 55 = 0x0080_0000_0000_0000
   //   type=S32(3) << 50 = 0x000c_0000_0000_0000
   //   rounding=0 << 47
@@ -18,7 +18,7 @@ class DecoderSpec extends AnyFlatSpec {
   //   rs2=29 << 26      = 0x0000_0000_7400_0000
   private val addGolden = BigInt("008c414c74000000", 16)
 
-  // add.gpr.u64.rne r63, r1, 0xdeadbeef:
+  // r63 = add.rne r1, 0xdeadbeef : u64:
   //   opcode=0x02 << 55 = 0x0100_0000_0000_0000
   //   type=U64(0) << 50 = 0x0000_0000_0000_0000
   //   rounding=1 << 47  = 0x0000_8000_0000_0000
@@ -28,10 +28,10 @@ class DecoderSpec extends AnyFlatSpec {
   //   imm=0xdeadbeef    = 0x0000_0000_dead_beef
   private val addiGolden = BigInt("01008fc1deadbeef", 16)
 
-  // @p3 load.gpr.global.s16.cg r7, [r2 - 16]:
+  // @p3 r7 = load.cg global[r2-16] : s16:
   private val loadGolden = BigInt("0194b1c201fffff0", 16)
 
-  // @pt store.gpr.shared.u32.wt [r4 + 64], r9:
+  // @pt shared[r4+64] = store.wt r9 : u32:
   private val storeGolden = BigInt("022b700424000040", 16)
 
   "Decoder" should "decode integer ADD and mask wbEn when rd == 0" in {

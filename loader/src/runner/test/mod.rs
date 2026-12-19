@@ -275,9 +275,9 @@ fn run_program_handles_empty_program_and_multi_space_program() {
     );
     assert!(mem.load(AddressSpace::Shared, 0x200, &[0; 8]).is_ok());
     let src = "\
-        @pt load.gpr.global.u32.ca r1, [r0+0x100]\n\
-        add.gpr.u64 r2, r1, 0x10\n\
-        @pt store.gpr.shared.u32.wb [r0+0x200], r2\n";
+        @pt r1 = load.ca global[r0+0x100] : u32\n\
+        r2 = add r1, 0x10 : u64\n\
+        @pt shared[r0+0x200] = store.wb r2 : u32\n";
     let (insts, polls) = build_iss_script(src, &mem);
     let mut client = Client::new(ScriptedTransport::new(polls));
     let res = run_program(&mut client, &insts, mem)
@@ -311,10 +311,10 @@ fn diff_program_passes_and_reports_register_and_memory_mismatches() {
             .is_ok()
     );
     let src = "\
-        @pt load.gpr.global.u16.ca r3, [r0+0x0]\n\
-        @pt load.gpr.param.u16.ca r4, [r0+0x80]\n\
-        add.gpr.u64 r5, r3, r4\n\
-        @pt store.gpr.local.u16.wb [r0+0x40], r5\n";
+        @pt r3 = load.ca global[r0+0x0] : u16\n\
+        @pt r4 = load.ca param[r0+0x80] : u16\n\
+        r5 = add r3, r4 : u64\n\
+        @pt local[r0+0x40] = store.wb r5 : u16\n";
     let (insts, polls) = build_iss_script(src, &mem);
 
     let mut client = Client::new(ScriptedTransport::new(polls.clone()));

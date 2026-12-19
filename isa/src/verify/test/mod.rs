@@ -7,7 +7,7 @@ fn parses_expectations_with_inline_and_relative_offsets() -> TestResult {
 # leading comment
 # expected-error@+1 {{next line error}}
 bad_instr
-add.gpr.u128 r1, r2, r3 # expected-error {{inline error}}
+r1 = add r2, r3 : u128 # expected-error {{inline error}}
 other_instr
 # expected-error@-1 {{previous line error}}
 # expected-error {{single } brace inside message}}

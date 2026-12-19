@@ -1,9 +1,9 @@
 # RUN: printf '\001\002\003\004' > %t.data.bin
 # RUN: printf 'sentinel\n' > %t.sentinel.exp
 # RUN: cp %t.sentinel.exp %t.sentinel.jsonl
-# RUN: printf 'load.gpr.global.u32 r1, [r0+4097]\n' > %t.unaligned.asm
-# RUN: printf 'load.gpr.global.u32 r1, [r0+8192]\n' > %t.unmapped.asm
-# RUN: printf 'load.gpr.global.u8 r1, [r0-1]\n' > %t.overflow.asm
+# RUN: printf 'r1 = load global[r0+4097] : u32\n' > %t.unaligned.asm
+# RUN: printf 'r1 = load global[r0+8192] : u32\n' > %t.unmapped.asm
+# RUN: printf 'r1 = load global[r0-1] : u8\n' > %t.overflow.asm
 # RUN: %fun-as %S/program.asm -o %t.program.bin
 # RUN: %fun-as %t.unaligned.asm -o %t.unaligned.bin
 # RUN: %fun-as %t.unmapped.asm -o %t.unmapped.bin

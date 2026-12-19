@@ -11,14 +11,14 @@
 # CHECK: #0
 # CHECK: #1
 
-add.gpr.u64      r1, r0, 0x400
-add.gpr.u64      r2, r0, 0x80ff00aa
-@pt store.gpr.global.u32.wt [r1], r2
-@pt store.gpr.global.u8.wb  [r1+4], r2
-@p0 store.gpr.global.u32.wb [r1], r0
-@pt load.gpr.global.s32.cg  r3, [r1]
-@pt load.gpr.global.s8.ca   r4, [r1+4]
-@pt load.gpr.global.u64.ca  r0, [r1]
-add.gpr.u64      r5, r3, r4
-@p0 load.gpr.global.u64.ca  r5, [r1]
-add.gpr.u64      r31, r5, r0
+r1  = add r0, 0x400 : u64
+r2  = add r0, 0x80ff00aa : u64
+@pt global[r1] = store.wt r2 : u32
+@pt global[r1+4] = store.wb r2 : u8
+@p0 global[r1] = store.wb r0 : u32
+@pt r3 = load.cg global[r1] : s32
+@pt r4 = load.ca global[r1+4] : s8
+@pt r0 = load.ca global[r1] : u64
+r5  = add r3, r4 : u64
+@p0 r5 = load.ca global[r1] : u64
+r31 = add r5, r0 : u64

@@ -10,9 +10,9 @@
 # CHECK-NEXT: 04 00 00 04 02 80 1a 02 00 00 00 08 01 70 1f 02
 # CHECK-NOT: {{.}}
 
-add.gpr.u64 r1, r2, r3
-add.gpr.f32.rne.sat r4, r5, 0x00000010
-@p0 load.gpr.global.s32.ca r1, [r2+4]
-load.gpr.global.s64.cv r2, [r1]
-@p0 store.gpr.global.u32.wb [r2+4], r1
-store.gpr.global.s64.wt [r1], r2
+r1 = add r2, r3 : u64
+r4 = add.rne.sat r5, 0x00000010 : f32
+@p0 r1 = load.ca global[r2+4] : s32
+r2 = load.cv global[r1] : s64
+@p0 global[r2+4] = store.wb r1 : u32
+global[r1] = store.wt r2 : s64

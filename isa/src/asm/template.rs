@@ -38,10 +38,14 @@ pub(super) type Mismatch = (usize, SourceErrorKind);
 pub(super) struct Template {
     spec: &'static InstructionSpec,
     pieces: Vec<Piece>,
+    lhs_start: usize,
     name: usize,
-    /// Index of the first [`Piece::Blank`]: the place the operands start at.
+    /// Index of the first [`Piece::Blank`] after `{name}`: the place the
+    /// operands start at.
     split: usize,
+    lhs: Option<Operand>,
     operands: Vec<Operand>,
+    suffix: Option<Operand>,
     lead: Option<&'static FieldSpec>,
 }
 
@@ -58,7 +62,9 @@ impl Template {
     pub(super) fn new(spec: &'static InstructionSpec) -> Self {
         let pieces = split(spec);
         let (name, split) = halves(spec, &pieces);
-        let lead = lead_of(spec, &pieces[..name]);
+        let (lead, lhs_start) = lead_of(spec, &pieces[..name]);
+        let lhs = lhs_of(spec, &pieces[lhs_start..name]);
+        let (operands_end, suffix) = suffix_of(&pieces[split..], split);
         let mut seen: Vec<&'static str> = Vec::new();
         let mut operands: Vec<Operand> = Vec::new();
         let mut commas = 0;
@@ -79,25 +85,27 @@ impl Template {
                     );
                     assert_once(spec, &mut seen, field.name);
 
-                    if index >= split {
+                    if index >= split && index < operands_end {
                         operands.push(Operand::Field(field));
                     }
                 }
                 Piece::Element(element) => {
                     assert!(
-                        index > name,
-                        "the template of {} states the element {:?} before its \
-                         mnemonic",
+                        index < name || index >= split,
+                        "the template of {} states the element {:?} as a \
+                         modifier",
                         spec.name,
                         element.label
                     );
                     check_element(spec, element, &mut seen);
 
-                    if index >= split {
+                    if index >= split && index < operands_end {
                         operands.push(Operand::Element(element));
                     }
                 }
-                Piece::Literal(literal) if index >= split => {
+                Piece::Literal(literal)
+                    if index >= split && index < operands_end =>
+                {
                     assert!(
                         literal == ",",
                         "the template of {} separates operands with {literal:?}",
@@ -136,9 +144,12 @@ impl Template {
         Self {
             spec,
             pieces,
+            lhs_start,
             name,
             split,
+            lhs,
             operands,
+            suffix,
             lead,
         }
     }
@@ -164,6 +175,13 @@ impl Template {
             builder = set(builder, field.name, value)?;
         }
 
+        if let Some(lhs) = self.lhs {
+            builder = self.read_operand(cursor, lhs, builder)?;
+            cursor.skip_blanks();
+            read_literal(cursor, "=")?;
+            cursor.skip_blanks();
+        }
+
         for piece in &self.pieces[self.name..self.split] {
             match *piece {
                 Piece::Literal(literal) => read_literal(cursor, literal)?,
@@ -182,6 +200,22 @@ impl Template {
         }
 
         self.read_operands(cursor, builder)
+    }
+
+    fn read_operand(
+        &self,
+        cursor: &mut Cursor<'_>,
+        operand: Operand,
+        builder: WordBuilder,
+    ) -> Result<WordBuilder, Mismatch> {
+        match operand {
+            Operand::Field(field) => {
+                set(builder, field.name, read_value(cursor, field)?)
+            }
+            Operand::Element(element) => {
+                read_element(self.spec, cursor, element, builder)
+            }
+        }
     }
 
     fn read_operands(
@@ -233,14 +267,14 @@ impl Template {
                 return Err((cursor.pos(), SourceErrorKind::MissingOperand));
             }
 
-            builder = match operand {
-                Operand::Field(field) => {
-                    set(builder, field.name, read_value(cursor, field)?)?
-                }
-                Operand::Element(element) => {
-                    read_element(self.spec, cursor, element, builder)?
-                }
-            };
+            builder = self.read_operand(cursor, operand, builder)?;
+        }
+
+        if let Some(suffix) = self.suffix {
+            cursor.skip_blanks();
+            read_literal(cursor, ":")?;
+            cursor.skip_blanks();
+            builder = self.read_operand(cursor, suffix, builder)?;
         }
 
         cursor.skip_blanks();
@@ -267,7 +301,7 @@ impl Template {
             if states_predicate(instruction, field) {
                 0
             } else {
-                self.name
+                self.lhs_start
             }
         });
 
@@ -281,7 +315,9 @@ impl Template {
                         continue;
                     };
 
-                    if index < self.split {
+                    if (index >= self.name && index < self.split)
+                        || index < self.lhs_start
+                    {
                         write_modifier(
                             &mut text,
                             self.spec.operation,
@@ -331,13 +367,13 @@ fn halves(spec: &'static InstructionSpec, pieces: &[Piece]) -> (usize, usize) {
 fn lead_of(
     spec: &'static InstructionSpec,
     prefix: &[Piece],
-) -> Option<&'static FieldSpec> {
-    if prefix.is_empty() {
-        return None;
+) -> (Option<&'static FieldSpec>, usize) {
+    if prefix.first() != Some(&Piece::Literal("@")) {
+        return (None, 0);
     }
 
     let lead = match prefix {
-        [Piece::Literal("@"), Piece::Field(field), Piece::Blank]
+        [Piece::Literal("@"), Piece::Field(field), Piece::Blank, ..]
             if field.kind == FieldKind::Predicate =>
         {
             Some(*field)
@@ -347,11 +383,64 @@ fn lead_of(
 
     assert!(
         lead.is_some(),
-        "the template of {} has an invalid prefix before {{name}}",
+        "the template of {} has an invalid predicate prefix before {{name}}",
         spec.name
     );
 
-    lead
+    (lead, 3)
+}
+
+fn lhs_of(
+    spec: &'static InstructionSpec,
+    lhs_pieces: &[Piece],
+) -> Option<Operand> {
+    if lhs_pieces.is_empty() {
+        return None;
+    }
+
+    let lhs = match lhs_pieces {
+        [
+            Piece::Field(field),
+            Piece::Blank,
+            Piece::Literal("="),
+            Piece::Blank,
+        ] => Some(Operand::Field(field)),
+        [
+            Piece::Element(element),
+            Piece::Blank,
+            Piece::Literal("="),
+            Piece::Blank,
+        ] => Some(Operand::Element(element)),
+        _ => None,
+    };
+
+    assert!(
+        lhs.is_some(),
+        "the template of {} has an invalid left-hand side before {{name}}",
+        spec.name
+    );
+
+    lhs
+}
+
+fn suffix_of(tail: &[Piece], split: usize) -> (usize, Option<Operand>) {
+    match tail {
+        [
+            ..,
+            Piece::Blank,
+            Piece::Literal(":"),
+            Piece::Blank,
+            Piece::Field(field),
+        ] => (split + tail.len() - 4, Some(Operand::Field(field))),
+        [
+            ..,
+            Piece::Blank,
+            Piece::Literal(":"),
+            Piece::Blank,
+            Piece::Element(element),
+        ] => (split + tail.len() - 4, Some(Operand::Element(element))),
+        _ => (split + tail.len(), None),
+    }
 }
 
 fn states_predicate(instruction: &Instruction, field: &FieldSpec) -> bool {
@@ -523,7 +612,7 @@ fn read_modifier(
 ) -> Result<Value, Mismatch> {
     match field.kind {
         FieldKind::Predicate => read_predicate(cursor),
-        FieldKind::Space => read_space(cursor, operation),
+        FieldKind::Space => read_space(cursor, operation).map(Value::Space),
         FieldKind::Cache => read_cache(cursor, operation),
         FieldKind::Type => read_type(cursor),
         FieldKind::Rounding | FieldKind::Bool => {
@@ -561,7 +650,7 @@ fn read_type(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
 fn read_space(
     cursor: &mut Cursor<'_>,
     operation: Operation,
-) -> Result<Value, Mismatch> {
+) -> Result<AddressSpace, Mismatch> {
     let start = cursor.pos();
     let name = cursor.take_while(is_name_char);
 
@@ -583,7 +672,7 @@ fn read_space(
         ));
     }
 
-    Ok(Value::Space(space))
+    Ok(space)
 }
 
 fn read_cache(
@@ -840,12 +929,21 @@ fn read_element(
                 set(builder, ext_field, Value::Extension(ext_val))
             })
         }
-        ElementKind::Address { base, offset } => {
+        ElementKind::Address {
+            space,
+            base,
+            offset,
+        } => {
             let bits = spec.field(offset).map_or(0, FieldSpec::width);
-            let (base_val, offset_val) = read_address(cursor, bits)?;
+            let (space_val, base_val, offset_val) =
+                read_address(cursor, spec.operation, bits)?;
 
             set(
-                set(builder, base, Value::Gpr(base_val))?,
+                set(
+                    set(builder, space, Value::Space(space_val))?,
+                    base,
+                    Value::Gpr(base_val),
+                )?,
                 offset,
                 Value::Offset(offset_val),
             )
@@ -889,18 +987,22 @@ fn access_type(
 
 fn read_address(
     cursor: &mut Cursor<'_>,
+    operation: Operation,
     bits: u32,
-) -> Result<(usize, i32), Mismatch> {
-    let start = cursor.pos();
+) -> Result<(AddressSpace, usize, i32), Mismatch> {
+    let space = read_space(cursor, operation)?;
 
     if !cursor.eat("[") {
-        return Err((start, SourceErrorKind::Expected("\"[\"".to_owned())));
+        return Err((
+            cursor.pos(),
+            SourceErrorKind::Expected("\"[\"".to_owned()),
+        ));
     }
 
     let base = read_gpr_in(cursor, is_address_char)?;
     let offset = read_offset(cursor, bits)?;
 
-    Ok((base, offset))
+    Ok((space, base, offset))
 }
 
 fn read_offset(cursor: &mut Cursor<'_>, bits: u32) -> Result<i32, Mismatch> {
@@ -1070,14 +1172,20 @@ fn write_element(
             });
             let _ = write!(text, "{}", width.bits());
         }
-        ElementKind::Address { base, offset } => {
-            let (Some(base), Some(offset)) =
-                (instruction.gpr_of(base), instruction.offset_of(offset))
-            else {
+        ElementKind::Address {
+            space,
+            base,
+            offset,
+        } => {
+            let (Some(space), Some(base), Some(offset)) = (
+                instruction.space_of(space),
+                instruction.gpr_of(base),
+                instruction.offset_of(offset),
+            ) else {
                 return;
             };
 
-            let _ = write!(text, "[r{base}");
+            let _ = write!(text, "{}[r{base}", space.name());
 
             match offset.signum() {
                 0 => {}
@@ -1136,11 +1244,14 @@ const fn is_name_char(character: char) -> bool {
 }
 
 const fn is_operand_char(character: char) -> bool {
-    !matches!(character, ' ' | '\t' | ',')
+    !matches!(character, ' ' | '\t' | ',' | '=' | ':')
 }
 
 const fn is_address_char(character: char) -> bool {
-    !matches!(character, ' ' | '\t' | ',' | '[' | ']' | '+' | '-')
+    !matches!(
+        character,
+        ' ' | '\t' | ',' | '[' | ']' | '+' | '-' | '=' | ':'
+    )
 }
 
 const fn is_offset_char(character: char) -> bool {
