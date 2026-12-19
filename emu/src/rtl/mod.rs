@@ -173,7 +173,7 @@ impl RetireObserved {
                 self.wb_addr
             ));
         }
-        Ok(Some(Writeback {
+        Ok(Some(Writeback::Gpr {
             register: self.wb_addr,
             value: self.wb_data,
         }))
@@ -673,7 +673,7 @@ fn compare_writeback(
     exp: &Step,
 ) -> Result<(), String> {
     match exp.writeback {
-        Some(Writeback { register, value }) => {
+        Some(Writeback::Gpr { register, value }) => {
             if !obs.wb_valid {
                 return Err(format!(
                     "{prefix}: wbValid mismatch: RTL=false != ISS=true (r{register} = 0x{})",
@@ -693,6 +693,11 @@ fn compare_writeback(
                     hex(value)
                 ));
             }
+        }
+        Some(Writeback::Predicate { register, value }) => {
+            return Err(format!(
+                "{prefix}: predicate writeback (p{register} = {value}) is not supported by RTL"
+            ));
         }
         None => {
             if obs.wb_valid {

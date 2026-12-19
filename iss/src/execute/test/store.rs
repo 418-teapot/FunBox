@@ -231,7 +231,7 @@ fn store_reads_r0_as_zero_for_source_and_base_and_loads_back() -> TestResult {
     let ld_effect = execute(&ld_back, &mut regs, &mut memory)?;
     assert_eq!(
         ld_effect.writeback,
-        Some(Writeback {
+        Some(Writeback::Gpr {
             register: 6,
             value: 0xffff_ffff_8000_1234,
         })

@@ -72,7 +72,7 @@ fn retire_to_writeback(
             obs.wb_addr
         ));
     }
-    Ok(Some(Writeback {
+    Ok(Some(Writeback::Gpr {
         register: obs.wb_addr,
         value: obs.wb_data,
     }))
@@ -314,7 +314,7 @@ fn compare_writeback(
     exp: &Step,
 ) -> Result<(), String> {
     match exp.writeback {
-        Some(Writeback { register, value }) => {
+        Some(Writeback::Gpr { register, value }) => {
             if !obs.wb_valid {
                 return Err(format!(
                     "{prefix}: wbValid mismatch: FPGA=false != ISS=true (r{register} = 0x{})",
@@ -334,6 +334,11 @@ fn compare_writeback(
                     hex(value)
                 ));
             }
+        }
+        Some(Writeback::Predicate { register, value }) => {
+            return Err(format!(
+                "{prefix}: predicate writeback (p{register} = {value}) is not supported by FPGA"
+            ));
         }
         None => {
             if obs.wb_valid {

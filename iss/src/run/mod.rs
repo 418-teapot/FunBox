@@ -26,8 +26,8 @@ pub struct Step {
     pub pc: u64,
     /// The instruction that executed.
     pub instruction: Instruction,
-    /// The write the instruction made, absent when no register is written or
-    /// `rd` is `r0`.
+    /// The write the instruction made, absent when no register is written, `rd`
+    /// is `r0`, or `pd` is `pt`.
     pub writeback: Option<Writeback>,
     /// The memory access the instruction performed, if any.
     pub memory: Option<MemoryAccess>,

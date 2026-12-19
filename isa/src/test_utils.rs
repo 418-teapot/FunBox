@@ -4,7 +4,7 @@
 //! of a crate that depends on this one with the `test-utils` feature.
 
 use crate::{
-    AccessWidth, AddressSpace, CachePolicy, Extension, Instruction,
+    AccessWidth, AddressSpace, CachePolicy, Condition, Extension, Instruction,
     RoundingMode, Type, Value,
 };
 
@@ -175,6 +175,54 @@ pub fn store(
             ("base", Value::Gpr(fields.base)),
             ("rs", Value::Gpr(fields.rs)),
             ("offset", Value::Offset(fields.offset)),
+        ],
+    )
+}
+
+/// Builds the register form of `cmp`, which compares `rs1` and `rs2`.
+///
+/// # Errors
+///
+/// Returns the errors of [`build`].
+pub fn cmp(
+    kind: Type,
+    cond: Condition,
+    pd: usize,
+    rs1: usize,
+    rs2: usize,
+) -> Result<Instruction, Box<dyn std::error::Error>> {
+    build(
+        "cmp",
+        &[
+            ("type", Value::Type(kind)),
+            ("cond", Value::Condition(cond)),
+            ("pd", Value::Predicate(pd)),
+            ("rs1", Value::Gpr(rs1)),
+            ("rs2", Value::Gpr(rs2)),
+        ],
+    )
+}
+
+/// Builds the immediate form of `cmp`, which compares `rs1` and `imm`.
+///
+/// # Errors
+///
+/// Returns the errors of [`build`].
+pub fn cmp_imm(
+    kind: Type,
+    cond: Condition,
+    pd: usize,
+    rs1: usize,
+    imm: u32,
+) -> Result<Instruction, Box<dyn std::error::Error>> {
+    build(
+        "cmp",
+        &[
+            ("type", Value::Type(kind)),
+            ("cond", Value::Condition(cond)),
+            ("pd", Value::Predicate(pd)),
+            ("rs1", Value::Gpr(rs1)),
+            ("imm", Value::Immediate(imm)),
         ],
     )
 }

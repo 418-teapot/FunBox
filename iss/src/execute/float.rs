@@ -9,7 +9,7 @@ use rustc_apfloat::ieee::{
 use rustc_apfloat::{ExpInt, Float, Round, Status, StatusAnd};
 
 use super::ExecuteError;
-use isa::{RoundingMode, Type};
+use isa::{Condition, RoundingMode, Type};
 
 /// TF32: an 8-bit exponent with a 10-bit significand, packed by the crate to
 /// 19 bits.
@@ -399,6 +399,39 @@ fn compute<F: Format>(
     let sum = F::read(lhs).add_r(F::read(rhs), round);
 
     Ok(F::finish(sum, round, sat))
+}
+
+/// Compares two floating-point operands of `kind` under `cond`.
+pub(super) fn cmp(
+    kind: Type,
+    cond: Condition,
+    lhs: u64,
+    rhs: u64,
+) -> Result<bool, ExecuteError> {
+    Ok(match kind {
+        Type::F32 => compare::<Single>(cond, lhs, rhs),
+        Type::Tf32 => compare::<IeeeFloat<Tf32>>(cond, lhs, rhs),
+        Type::F16 => compare::<Half>(cond, lhs, rhs),
+        Type::Bf16 => compare::<BFloat>(cond, lhs, rhs),
+        Type::F8e8m0fnu => compare::<IeeeFloat<Float8E8M0FNU>>(cond, lhs, rhs),
+        Type::F8e5m2 => compare::<Float8E5M2>(cond, lhs, rhs),
+        Type::F8e5m2fnuz => {
+            compare::<IeeeFloat<Float8E5M2FNUZ>>(cond, lhs, rhs)
+        }
+        Type::F8e4m3fn => compare::<IeeeFloat<Float8E4M3FN>>(cond, lhs, rhs),
+        Type::F8e4m3fnuz => {
+            compare::<IeeeFloat<Float8E4M3FNUZ>>(cond, lhs, rhs)
+        }
+        Type::F6e3m2fn => compare::<IeeeFloat<Float6E3M2FN>>(cond, lhs, rhs),
+        Type::F6e2m3fn => compare::<IeeeFloat<Float6E2M3FN>>(cond, lhs, rhs),
+        Type::F4e2m1fn => compare::<IeeeFloat<Float4E2M1FN>>(cond, lhs, rhs),
+        _ => return Err(ExecuteError::UnsupportedType(kind)),
+    })
+}
+
+fn compare<F: Format>(cond: Condition, lhs: u64, rhs: u64) -> bool {
+    let ordering = F::read(lhs).partial_cmp(&F::read(rhs));
+    cond.matches(ordering)
 }
 
 /// Turns a raw sum into the result the ISA specifies.

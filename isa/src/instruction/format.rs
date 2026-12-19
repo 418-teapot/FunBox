@@ -9,6 +9,8 @@ pub enum FieldKind {
     Type,
     /// A rounding mode.
     Rounding,
+    /// A comparison condition code.
+    Condition,
     /// A one-bit flag.
     Bool,
     /// Bits that carry neither identity nor an operand.
@@ -71,6 +73,7 @@ impl FieldSpec {
             self.kind,
             FieldKind::Type
                 | FieldKind::Rounding
+                | FieldKind::Condition
                 | FieldKind::Bool
                 | FieldKind::Gpr
                 | FieldKind::Predicate

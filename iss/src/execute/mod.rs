@@ -2,10 +2,13 @@
 
 use std::fmt;
 
-use isa::{AccessWidth, Extension, Instruction, Operation, RoundingMode, Type};
+use isa::{
+    AccessWidth, Condition, Extension, Instruction, Operation, RoundingMode,
+    Type,
+};
 
 use crate::memory::{Memory, MemoryAccess, MemoryError, MemoryOp};
-use crate::regs::{Regs, gpr_is_writable};
+use crate::regs::{Regs, gpr_is_writable, predicate_is_writable};
 
 mod float;
 mod integer;
@@ -16,7 +19,9 @@ mod test;
 /// Field names the operations of the ISA read.
 const TYPE: &str = "type";
 const ROUNDING: &str = "rounding";
+const COND: &str = "cond";
 const SAT: &str = "sat";
+const PD: &str = "pd";
 const RD: &str = "rd";
 const RS: &str = "rs";
 const RS1: &str = "rs1";
@@ -32,17 +37,28 @@ const OFFSET: &str = "offset";
 
 /// The register write a successfully executed instruction performs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Writeback {
-    /// The register that was written.
-    pub register: usize,
-    /// The value the register holds after the write.
-    pub value: u64,
+pub enum Writeback {
+    /// A write to a general-purpose register (`r1..r63`).
+    Gpr {
+        /// The general-purpose register index.
+        register: usize,
+        /// The value the register holds after the write.
+        value: u64,
+    },
+    /// A write to a predicate register (`p0..p6`).
+    Predicate {
+        /// The predicate register index.
+        register: usize,
+        /// The boolean value the predicate holds after the write.
+        value: bool,
+    },
 }
 
 /// Architectural effects produced by executing one instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Effect {
-    /// The register write performed, absent when no register is written or `rd` is `r0`.
+    /// The register write performed, absent when no register is written, `rd` is
+    /// `r0`, or `pd` is `pt`.
     pub writeback: Option<Writeback>,
     /// The memory access performed, absent when no memory is accessed.
     pub memory: Option<MemoryAccess>,
@@ -53,6 +69,8 @@ pub struct Effect {
 pub enum ExecuteError {
     /// The type is not supported by the operation.
     UnsupportedType(Type),
+    /// The condition is not supported by an integer comparison.
+    UnsupportedCondition(Condition),
     /// A floating-point instruction carries no rounding mode.
     InvalidRounding(Type),
     /// The format of the instruction lacks a field its operation reads.
@@ -79,6 +97,9 @@ impl fmt::Display for ExecuteError {
         match self {
             Self::UnsupportedType(kind) => {
                 write!(formatter, "unsupported type {kind:?}")
+            }
+            Self::UnsupportedCondition(cond) => {
+                write!(formatter, "unsupported condition {cond:?}")
             }
             Self::InvalidRounding(kind) => {
                 write!(formatter, "invalid rounding mode for {kind:?}")
@@ -110,10 +131,11 @@ impl std::error::Error for ExecuteError {
 /// architectural effects.
 ///
 /// Integer arithmetic types ignore `rounding`; `sat` applies to integer and
-/// floating-point types alike. A floating-point instruction needs a rounding
-/// mode. A `load` instruction is guarded by its predicate and reads `memory`
-/// without mutating it. A `store` instruction is guarded by its predicate and
-/// writes to `memory`.
+/// floating-point types alike. A floating-point `add` instruction needs a
+/// rounding mode. A `cmp` instruction writes its boolean result to `pd`. A
+/// `load` instruction is guarded by its predicate and reads `memory` without
+/// mutating it. A `store` instruction is guarded by its predicate and writes
+/// to `memory`.
 ///
 /// # Panics
 ///
@@ -123,8 +145,8 @@ impl std::error::Error for ExecuteError {
 /// # Errors
 ///
 /// Returns [`ExecuteError`] when the instruction cannot be executed (invalid
-/// rounding mode, unsupported type, missing field, address overflow, or memory
-/// error); `regs` and `memory` are left unchanged.
+/// rounding mode, unsupported type or condition, missing field, address
+/// overflow, or memory error); `regs` and `memory` are left unchanged.
 pub fn execute(
     instruction: &Instruction,
     regs: &mut Regs,
@@ -134,6 +156,7 @@ pub fn execute(
         Operation::Add => execute_add(instruction, regs),
         Operation::Load => execute_load(instruction, regs, memory),
         Operation::Store => execute_store(instruction, regs, memory),
+        Operation::Cmp => execute_cmp(instruction, regs),
     }
 }
 
@@ -160,19 +183,57 @@ fn execute_add(
                 .ok_or(ExecuteError::MissingField(RS1))?,
         ),
     );
-    let rhs = if let Some(rs2) = instruction.gpr_of(RS2) {
-        Operand::Register(regs.read_gpr(rs2))
-    } else if let Some(imm) = instruction.immediate_of(IMM) {
-        Operand::Immediate(imm)
-    } else {
-        return Err(ExecuteError::MissingField(RS2));
-    };
+    let rhs = read_rhs(instruction, regs)?;
     let value = add(kind, rounding, lhs, rhs, sat)?;
 
     Ok(Effect {
         writeback: write_gpr_effect(regs, rd, value),
         memory: None,
     })
+}
+
+fn execute_cmp(
+    instruction: &Instruction,
+    regs: &mut Regs,
+) -> Result<Effect, ExecuteError> {
+    let kind = instruction
+        .type_of(TYPE)
+        .ok_or(ExecuteError::MissingField(TYPE))?;
+    let cond = instruction
+        .condition_of(COND)
+        .ok_or(ExecuteError::MissingField(COND))?;
+    let pd = instruction
+        .predicate_of(PD)
+        .ok_or(ExecuteError::MissingField(PD))?;
+    let lhs = Operand::Register(
+        regs.read_gpr(
+            instruction
+                .gpr_of(RS1)
+                .ok_or(ExecuteError::MissingField(RS1))?,
+        ),
+    );
+    let rhs = read_rhs(instruction, regs)?;
+    let result = cmp(kind, cond, lhs, rhs)?;
+
+    Ok(Effect {
+        writeback: write_predicate_effect(regs, pd, result),
+        memory: None,
+    })
+}
+
+fn read_rhs(
+    instruction: &Instruction,
+    regs: &Regs,
+) -> Result<Operand, ExecuteError> {
+    instruction.gpr_of(RS2).map_or_else(
+        || {
+            instruction
+                .immediate_of(IMM)
+                .map(Operand::Immediate)
+                .ok_or(ExecuteError::MissingField(RS2))
+        },
+        |rs2| Ok(Operand::Register(regs.read_gpr(rs2))),
+    )
 }
 
 fn execute_load(
@@ -312,7 +373,21 @@ const fn write_gpr_effect(
     regs.write_gpr(register, value);
 
     if gpr_is_writable(register) {
-        Some(Writeback { register, value })
+        Some(Writeback::Gpr { register, value })
+    } else {
+        None
+    }
+}
+
+const fn write_predicate_effect(
+    regs: &mut Regs,
+    register: usize,
+    value: bool,
+) -> Option<Writeback> {
+    regs.write_predicate(register, value);
+
+    if predicate_is_writable(register) {
+        Some(Writeback::Predicate { register, value })
     } else {
         None
     }
@@ -369,5 +444,28 @@ fn add(
 
     // A type of no arithmetic class, `bool` today, adds to nothing; it must
     // not fall through to the integer addition of its width.
+    Err(ExecuteError::UnsupportedType(kind))
+}
+
+/// Compares two operands of `kind` under `cond`.
+fn cmp(
+    kind: Type,
+    cond: Condition,
+    lhs: Operand,
+    rhs: Operand,
+) -> Result<bool, ExecuteError> {
+    if kind.is_float() {
+        return float::cmp(
+            kind,
+            cond,
+            lhs.unsigned_bits(),
+            rhs.unsigned_bits(),
+        );
+    }
+
+    if kind.is_integer() {
+        return integer::cmp(kind, cond, lhs, rhs);
+    }
+
     Err(ExecuteError::UnsupportedType(kind))
 }

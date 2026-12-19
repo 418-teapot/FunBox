@@ -10,7 +10,7 @@ mod test;
 use crate::{Instruction, InstructionSpec};
 
 use self::cursor::Cursor;
-use self::template::{Template, read_leading_predicate};
+use self::template::{Mismatch, Template, read_leading_predicate};
 
 pub use self::error::{SourceError, SourceErrorKind};
 
@@ -42,9 +42,9 @@ pub fn assemble(source: &str) -> Result<Vec<Instruction>, SourceError> {
             let at = cursor.pos();
             cursor.bump();
 
-            let value = read_leading_predicate(&mut cursor).map_err(
-                |(pos, kind)| SourceError::new(number, text, pos, kind),
-            )?;
+            let value = read_leading_predicate(&mut cursor).map_err(|err| {
+                SourceError::new(number, text, err.position, err.kind)
+            })?;
             cursor.skip_blanks();
 
             Some((at, value))
@@ -75,7 +75,7 @@ pub fn assemble(source: &str) -> Result<Vec<Instruction>, SourceError> {
             candidates
         };
 
-        let mut best_error: Option<(usize, SourceErrorKind)> = None;
+        let mut best_error: Option<Mismatch> = None;
         let mut assembled = None;
 
         for template in candidates {
@@ -98,11 +98,14 @@ pub fn assemble(source: &str) -> Result<Vec<Instruction>, SourceError> {
         }
 
         let Some(instruction) = assembled else {
-            let (pos, kind) = best_error.unwrap_or_else(|| {
-                (0, SourceErrorKind::UnknownInstruction(name.to_owned()))
+            let err = best_error.unwrap_or_else(|| {
+                Mismatch::at(
+                    0,
+                    SourceErrorKind::UnknownInstruction(name.to_owned()),
+                )
             });
 
-            return Err(SourceError::new(number, text, pos, kind));
+            return Err(SourceError::new(number, text, err.position, err.kind));
         };
 
         instructions.push(instruction);
@@ -148,17 +151,14 @@ fn find_templates<'a>(
     Ok((candidates[0].spec().name, candidates))
 }
 
-fn pick_better_error(
-    current: (usize, SourceErrorKind),
-    candidate: (usize, SourceErrorKind),
-) -> (usize, SourceErrorKind) {
+fn pick_better_error(current: Mismatch, candidate: Mismatch) -> Mismatch {
     use std::cmp::Ordering;
 
-    match candidate.0.cmp(&current.0) {
+    match candidate.progress.cmp(&current.progress) {
         Ordering::Greater => candidate,
         Ordering::Less => current,
         Ordering::Equal => {
-            if prefers_candidate(&current.1, &candidate.1) {
+            if prefers_candidate(&current.kind, &candidate.kind) {
                 candidate
             } else {
                 current

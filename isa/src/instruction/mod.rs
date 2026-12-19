@@ -13,8 +13,8 @@ use self::error::Error;
 use self::format::{FieldKind, FieldSpec, fits};
 use self::spec::{InstructionSpec, Operation};
 use crate::value::{
-    AccessWidth, AddressSpace, CachePolicy, Extension, RoundingMode, Type,
-    Value, offset_code, offset_from_code,
+    AccessWidth, AddressSpace, CachePolicy, Condition, Extension, RoundingMode,
+    Type, Value, offset_code, offset_from_code,
 };
 use crate::{GPR_COUNT, INSTRUCTIONS, PREDICATE_COUNT};
 
@@ -74,6 +74,9 @@ impl Instruction {
             FieldKind::Rounding => {
                 Value::Rounding(RoundingMode::from_code(code)?)
             }
+            FieldKind::Condition => {
+                Value::Condition(Condition::from_code(code)?)
+            }
             FieldKind::Bool => Value::Flag(code != 0),
             FieldKind::Gpr => Value::Gpr(usize::try_from(code).ok()?),
             FieldKind::Predicate => {
@@ -107,6 +110,15 @@ impl Instruction {
     pub fn rounding_of(&self, name: &str) -> Option<RoundingMode> {
         match self.value(name)? {
             Value::Rounding(mode) => Some(mode),
+            _ => None,
+        }
+    }
+
+    /// The comparison condition the field called `name` stores.
+    #[must_use]
+    pub fn condition_of(&self, name: &str) -> Option<Condition> {
+        match self.value(name)? {
+            Value::Condition(cond) => Some(cond),
             _ => None,
         }
     }
@@ -202,6 +214,10 @@ impl Instruction {
                 }
                 FieldKind::Rounding => {
                     RoundingMode::from_code(field.read(self.word))
+                        .ok_or(Error::InvalidEncoding)?;
+                }
+                FieldKind::Condition => {
+                    Condition::from_code(field.read(self.word))
                         .ok_or(Error::InvalidEncoding)?;
                 }
                 FieldKind::Gpr => {
@@ -354,6 +370,7 @@ fn code_of(
     let code = match (field.kind, value) {
         (FieldKind::Type, Value::Type(kind)) => kind.code(),
         (FieldKind::Rounding, Value::Rounding(mode)) => mode.code(),
+        (FieldKind::Condition, Value::Condition(cond)) => cond.code(),
         (FieldKind::Bool, Value::Flag(flag)) => u64::from(flag),
         (FieldKind::Immediate, Value::Immediate(imm)) => u64::from(imm),
         (FieldKind::Gpr, Value::Gpr(index)) => {

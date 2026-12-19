@@ -13,8 +13,8 @@ fn read(source: &str) -> Result<Instruction, Mismatch> {
 }
 
 fn assembled(source: &str) -> Result<Instruction, Box<dyn std::error::Error>> {
-    read(source).map_err(|(position, kind)| -> Box<dyn std::error::Error> {
-        format!("1:{}: {kind}", position + 1).into()
+    read(source).map_err(|err| -> Box<dyn std::error::Error> {
+        format!("1:{}: {}", err.position + 1, err.kind).into()
     })
 }
 
@@ -324,7 +324,7 @@ fn the_predicate_operand_errors_state_the_column() -> TestResult {
     ];
 
     for (source, expected) in cases {
-        let (position, kind) = failure(source)?;
+        let Mismatch { position, kind, .. } = failure(source)?;
 
         assert_eq!(position + 1, 12, "the column of {source:?}");
         assert_eq!(kind, expected, "the error of {source:?}");

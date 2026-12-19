@@ -262,12 +262,62 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
 }
 
 #[test]
+fn cmp_instructions_match_the_documented_layout() -> TestResult {
+    let cmp_specs: Vec<_> = crate::find("cmp").collect();
+    let [register_cmp, immediate_cmp] = cmp_specs.as_slice() else {
+        return Err(format!(
+            "expected 2 specs for \"cmp\", found {}",
+            cmp_specs.len()
+        )
+        .into());
+    };
+
+    assert_layout(
+        "cmp (rr)",
+        register_cmp.format.fields,
+        &[
+            ("opcode", 9, FieldKind::Opcode),
+            ("type", 5, FieldKind::Type),
+            ("cond", 4, FieldKind::Condition),
+            ("reserved0", 5, FieldKind::Reserved),
+            ("pd", 3, FieldKind::Predicate),
+            ("rs1", GPR_WIDTH, FieldKind::Gpr),
+            ("rs2", GPR_WIDTH, FieldKind::Gpr),
+            ("reserved1", 26, FieldKind::Reserved),
+        ],
+    );
+    assert_layout(
+        "cmp (ri)",
+        immediate_cmp.format.fields,
+        &[
+            ("opcode", 9, FieldKind::Opcode),
+            ("type", 5, FieldKind::Type),
+            ("cond", 4, FieldKind::Condition),
+            ("reserved0", 5, FieldKind::Reserved),
+            ("pd", 3, FieldKind::Predicate),
+            ("rs1", GPR_WIDTH, FieldKind::Gpr),
+            ("imm", u32::BITS, FieldKind::Immediate),
+        ],
+    );
+    assert_eq!(
+        (register_cmp.mask(), register_cmp.pattern()),
+        (0xff80_0000_0000_0000, 0x0280_0000_0000_0000)
+    );
+    assert_eq!(
+        (immediate_cmp.mask(), immediate_cmp.pattern()),
+        (0xff80_0000_0000_0000, 0x0300_0000_0000_0000)
+    );
+
+    Ok(())
+}
+
+#[test]
 fn the_isa_holds_the_documented_instructions() {
     let names: Vec<&str> = INSTRUCTIONS.iter().map(|spec| spec.name).collect();
 
     assert_eq!(
         names,
-        ["add", "add", "load", "store"],
+        ["add", "add", "load", "store", "cmp", "cmp"],
         "the instructions of the ISA"
     );
 }

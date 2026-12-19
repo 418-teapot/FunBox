@@ -13,6 +13,10 @@ pub enum SourceErrorKind {
     UnknownType(String),
     /// The type is not supported by this instruction.
     UnsupportedType(String),
+    /// The ISA has no comparison condition of this name.
+    UnknownCondition(String),
+    /// The comparison condition is not supported for the operand type.
+    UnsupportedCondition(String),
     /// The ISA has no address space of this name.
     UnknownSpace(String),
     /// The address space is not supported by this instruction.
@@ -70,6 +74,15 @@ impl fmt::Display for SourceErrorKind {
             }
             Self::UnsupportedType(name) => {
                 write!(formatter, "the type {name:?} is not supported here")
+            }
+            Self::UnknownCondition(name) => {
+                write!(formatter, "the ISA has no condition {name:?}")
+            }
+            Self::UnsupportedCondition(name) => {
+                write!(
+                    formatter,
+                    "the condition {name:?} is not supported here"
+                )
             }
             Self::UnknownSpace(name) => {
                 write!(formatter, "the ISA has no address space {name:?}")

@@ -1,3 +1,4 @@
+mod cmp;
 mod format;
 mod load;
 mod spec;
@@ -9,8 +10,8 @@ use crate::test::PREDICATED_OP;
 use crate::test::TestResult;
 use crate::test_utils::{LoadFields, StoreFields, add, add_imm, load, store};
 use crate::{
-    AccessWidth, AddressSpace, CachePolicy, Error, Extension, FieldKind,
-    FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS, Instruction,
+    AccessWidth, AddressSpace, CachePolicy, Condition, Error, Extension,
+    FieldKind, FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS, Instruction,
     InstructionSpec, Operation, PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode,
     Type, Value, decode,
 };
@@ -61,6 +62,9 @@ fn unmapped_code(field: &FieldSpec) -> Option<u64> {
         FieldKind::Type => codes.find(|code| Type::from_code(*code).is_none()),
         FieldKind::Rounding => {
             codes.find(|code| RoundingMode::from_code(*code).is_none())
+        }
+        FieldKind::Condition => {
+            codes.find(|code| Condition::from_code(*code).is_none())
         }
         FieldKind::Space => {
             codes.find(|code| AddressSpace::from_code(*code).is_none())

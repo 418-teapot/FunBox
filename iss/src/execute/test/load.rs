@@ -148,7 +148,7 @@ fn load_widens_zero_and_sign_and_records_raw_memory_value() -> TestResult {
         assert_eq!(
             effect,
             Effect {
-                writeback: Some(Writeback {
+                writeback: Some(Writeback::Gpr {
                     register: 5,
                     value: expected_rd,
                 }),
@@ -207,7 +207,7 @@ fn load_supports_all_spaces_cache_policies_offsets_and_base_aliasing()
         assert_eq!(
             effect,
             Effect {
-                writeback: Some(Writeback {
+                writeback: Some(Writeback::Gpr {
                     register: 2,
                     value: expected,
                 }),
@@ -234,7 +234,7 @@ fn load_supports_all_spaces_cache_policies_offsets_and_base_aliasing()
     })?;
     assert_eq!(
         execute(&min_off, &mut regs, &mut memory)?.writeback,
-        Some(Writeback {
+        Some(Writeback::Gpr {
             register: 3,
             value: 0x1111_1111,
         })
@@ -248,7 +248,7 @@ fn load_supports_all_spaces_cache_policies_offsets_and_base_aliasing()
     })?;
     assert_eq!(
         execute(&max_off, &mut regs, &mut memory)?.writeback,
-        Some(Writeback {
+        Some(Writeback::Gpr {
             register: 3,
             value: 0x22,
         })

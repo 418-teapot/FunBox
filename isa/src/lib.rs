@@ -36,6 +36,6 @@ pub use self::registers::{
     is_reserved_register_name,
 };
 pub use self::value::{
-    AccessWidth, AddressSpace, CachePolicy, Extension, RoundingMode, Type,
-    Value,
+    AccessWidth, AddressSpace, CachePolicy, Condition, Extension, RoundingMode,
+    Type, Value,
 };

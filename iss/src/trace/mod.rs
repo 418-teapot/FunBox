@@ -71,7 +71,7 @@ pub enum TraceLine {
         word: String,
         /// Canonical disassembly text.
         asm: String,
-        /// GPR writeback map (`r<N> -> 16-hex-digit value`).
+        /// Register writeback map (`r<N> -> 16-hex-digit value` or `p<N> -> "true"|"false"`).
         writes: BTreeMap<String, String>,
         /// Memory accesses performed by the instruction.
         memory: Vec<MemoryRecord>,
@@ -99,8 +99,14 @@ impl TraceLine {
         memory: Option<MemoryAccess>,
     ) -> Self {
         let mut writes = BTreeMap::new();
-        if let Some(Writeback { register, value }) = writeback {
-            writes.insert(format!("r{register}"), hex(value));
+        match writeback {
+            Some(Writeback::Gpr { register, value }) => {
+                writes.insert(format!("r{register}"), hex(value));
+            }
+            Some(Writeback::Predicate { register, value }) => {
+                writes.insert(format!("p{register}"), value.to_string());
+            }
+            None => {}
         }
 
         let memory =
@@ -219,4 +225,68 @@ pub fn serialize_jsonl(trace: &[TraceLine]) -> Result<String, String> {
 #[must_use]
 pub fn hex(value: u64) -> String {
     format!("{value:016x}")
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use isa::test_utils::cmp;
+    use isa::{Condition, Type};
+
+    #[test]
+    fn step_serializes_gpr_and_predicate_writebacks() -> Result<(), String> {
+        let inst = cmp(Type::U64, Condition::Oeq, 0, 1, 2)
+            .map_err(|err| err.to_string())?;
+        let line_true = TraceLine::step(
+            0,
+            0,
+            0,
+            &inst,
+            Some(Writeback::Predicate {
+                register: 0,
+                value: true,
+            }),
+            None,
+        );
+        let line_false = TraceLine::step(
+            1,
+            8,
+            8,
+            &inst,
+            Some(Writeback::Predicate {
+                register: 6,
+                value: false,
+            }),
+            None,
+        );
+        let line_gpr = TraceLine::step(
+            2,
+            16,
+            16,
+            &inst,
+            Some(Writeback::Gpr {
+                register: 3,
+                value: 0x2a,
+            }),
+            None,
+        );
+
+        let jsonl = serialize_jsonl(&[line_true, line_false, line_gpr])?;
+        let mut lines = jsonl.lines();
+        assert!(
+            lines
+                .next()
+                .is_some_and(|line| line.contains(r#""writes":{"p0":"true"}"#))
+        );
+        assert!(
+            lines
+                .next()
+                .is_some_and(|line| line.contains(r#""writes":{"p6":"false"}"#))
+        );
+        assert!(lines.next().is_some_and(|line| {
+            line.contains(r#""writes":{"r3":"000000000000002a"}"#)
+        }));
+        assert!(lines.next().is_none());
+        Ok(())
+    }
 }

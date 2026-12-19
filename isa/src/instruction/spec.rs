@@ -14,6 +14,8 @@ pub enum Operation {
     Load,
     /// Store to memory.
     Store,
+    /// Compare two typed operands into a predicate.
+    Cmp,
 }
 
 /// The static definition of one instruction.
@@ -201,6 +203,41 @@ static FORMAT_STORE: FormatSpec = FormatSpec {
     ],
 };
 
+/// The two-register compare format: `pd` receives the comparison of `rs1` and
+/// `rs2`.
+static FORMAT_CMP_RR: FormatSpec = FormatSpec {
+    name: "CmpRR",
+    assembly: "{pd} = {name}.{cond} {rs1}, {rs2} : {type}",
+    fields: &[
+        field("opcode", 63, 55, FieldKind::Opcode),
+        field("type", 54, 50, FieldKind::Type),
+        field("cond", 49, 46, FieldKind::Condition),
+        field("reserved0", 45, 41, FieldKind::Reserved),
+        field("pd", 40, 38, FieldKind::Predicate),
+        field("rs1", 37, 32, FieldKind::Gpr),
+        field("rs2", 31, 26, FieldKind::Gpr),
+        field("reserved1", 25, 0, FieldKind::Reserved),
+    ],
+    elements: &[],
+};
+
+/// The register-immediate compare format: `pd` receives the comparison of `rs1`
+/// and `imm`.
+static FORMAT_CMP_RI: FormatSpec = FormatSpec {
+    name: "CmpRI",
+    assembly: "{pd} = {name}.{cond} {rs1}, {imm} : {type}",
+    fields: &[
+        field("opcode", 63, 55, FieldKind::Opcode),
+        field("type", 54, 50, FieldKind::Type),
+        field("cond", 49, 46, FieldKind::Condition),
+        field("reserved0", 45, 41, FieldKind::Reserved),
+        field("pd", 40, 38, FieldKind::Predicate),
+        field("rs1", 37, 32, FieldKind::Gpr),
+        field("imm", 31, 0, FieldKind::Immediate),
+    ],
+    elements: &[],
+};
+
 /// The `add` instruction, in the two-register format.
 pub static ADD_RR: InstructionSpec = InstructionSpec {
     id: "Add",
@@ -237,9 +274,27 @@ pub static STORE: InstructionSpec = InstructionSpec {
     opcode: 0x04,
 };
 
+/// The `cmp` instruction, in the two-register format.
+pub static CMP_RR: InstructionSpec = InstructionSpec {
+    id: "Cmp",
+    name: "cmp",
+    operation: Operation::Cmp,
+    format: &FORMAT_CMP_RR,
+    opcode: 0x05,
+};
+
+/// The `cmp` instruction, in the register-immediate format.
+pub static CMP_RI: InstructionSpec = InstructionSpec {
+    id: "Cmpi",
+    name: "cmp",
+    operation: Operation::Cmp,
+    format: &FORMAT_CMP_RI,
+    opcode: 0x06,
+};
+
 /// Every instruction the core implements.
 pub static INSTRUCTIONS: &[&InstructionSpec] =
-    &[&ADD_RR, &ADD_RI, &LOAD, &STORE];
+    &[&ADD_RR, &ADD_RI, &LOAD, &STORE, &CMP_RR, &CMP_RI];
 
 /// The instructions the ISA calls `name`.
 pub fn find(name: &str) -> impl Iterator<Item = &'static InstructionSpec> {

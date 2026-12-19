@@ -2,8 +2,8 @@ use crate::instruction::format::fits;
 use crate::test::{PREDICATED, TestResult};
 use crate::value::offset_bounds;
 use crate::{
-    AccessWidth, AddressSpace, CachePolicy, Extension, FieldKind, FormatSpec,
-    INSTRUCTIONS, RoundingMode, Type,
+    AccessWidth, AddressSpace, CachePolicy, Condition, Extension, FieldKind,
+    FormatSpec, INSTRUCTIONS, RoundingMode, Type,
 };
 
 const NAME: &str = "{name}";
@@ -128,6 +128,11 @@ fn assert_codes(format: &FormatSpec) -> Result<(), String> {
                 .iter()
                 .copied()
                 .map(RoundingMode::code)
+                .collect(),
+            FieldKind::Condition => Condition::ALL
+                .iter()
+                .copied()
+                .map(Condition::code)
                 .collect(),
             FieldKind::Space => AddressSpace::ALL
                 .iter()

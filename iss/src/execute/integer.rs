@@ -1,10 +1,10 @@
-//! Integer arithmetic of the `add` instruction.
+//! Integer arithmetic and comparison kernels (`add` and `cmp`).
 //!
 //! An operand is read as the instruction's own type: only its low bits take
 //! part, and the result is extended to 64 bits as the type requires.
 
 use super::{ExecuteError, Operand};
-use isa::Type;
+use isa::{Condition, Type};
 
 #[derive(Clone, Copy, Debug)]
 struct Integer {
@@ -116,6 +116,38 @@ pub(super) fn add(
             Ok(integer.add(integer.operand(lhs), integer.operand(rhs), sat))
         },
     )
+}
+
+/// Compares two operands of `kind` under `cond`.
+///
+/// # Errors
+///
+/// Returns [`ExecuteError::UnsupportedType`] for a non-integer type, or
+/// [`ExecuteError::UnsupportedCondition`] when `cond` is not an integer
+/// comparison condition.
+pub(super) fn cmp(
+    kind: Type,
+    cond: Condition,
+    lhs: Operand,
+    rhs: Operand,
+) -> Result<bool, ExecuteError> {
+    let Some(integer) = Integer::of(kind) else {
+        return Err(ExecuteError::UnsupportedType(kind));
+    };
+
+    if !cond.is_int_supported() {
+        return Err(ExecuteError::UnsupportedCondition(cond));
+    }
+
+    let lhs = integer.operand(lhs);
+    let rhs = integer.operand(rhs);
+    let ordering = if integer.signed {
+        read_signed(integer.bits, lhs).cmp(&read_signed(integer.bits, rhs))
+    } else {
+        lhs.cmp(&rhs)
+    };
+
+    Ok(cond.matches(Some(ordering)))
 }
 
 /// Returns the 64-bit two's complement bits of `imm` read as `i32`.

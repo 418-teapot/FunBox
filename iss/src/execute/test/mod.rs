@@ -1,3 +1,4 @@
+mod cmp;
 mod float;
 mod integer;
 mod load;

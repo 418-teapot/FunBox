@@ -5,15 +5,23 @@ use std::fmt::Write as _;
 use crate::registers::{is_reserved_gpr_name, is_reserved_predicate_name};
 use crate::value::offset_bounds;
 use crate::{
-    AccessWidth, AddressSpace, CachePolicy, ElementKind, ElementSpec,
-    Extension, FieldKind, FieldSpec, GPR_COUNT, Instruction, InstructionSpec,
-    Operation, PREDICATE_TRUE, RoundingMode, Type, Value, WordBuilder,
+    AccessWidth, AddressSpace, CachePolicy, Condition, ElementKind,
+    ElementSpec, Extension, FieldKind, FieldSpec, GPR_COUNT, Instruction,
+    InstructionSpec, Operation, PREDICATE_TRUE, RoundingMode, Type, Value,
+    WordBuilder,
 };
 
 use super::cursor::Cursor;
 use super::error::SourceErrorKind;
 
 const NAME: &str = "name";
+
+#[derive(Clone, Copy, Debug)]
+struct ParsedCondition<'a> {
+    position: usize,
+    name: &'a str,
+    is_float_name: bool,
+}
 
 /// What a template asks the text for at one position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,7 +39,34 @@ enum Operand {
     Element(&'static ElementSpec),
 }
 
-pub(super) type Mismatch = (usize, SourceErrorKind);
+#[derive(Clone, Debug)]
+pub(super) struct Mismatch {
+    pub(super) progress: usize,
+    pub(super) position: usize,
+    pub(super) kind: SourceErrorKind,
+}
+
+impl Mismatch {
+    pub(super) const fn at(position: usize, kind: SourceErrorKind) -> Self {
+        Self {
+            progress: position,
+            position,
+            kind,
+        }
+    }
+
+    pub(super) const fn deferred(
+        progress: usize,
+        position: usize,
+        kind: SourceErrorKind,
+    ) -> Self {
+        Self {
+            progress,
+            position,
+            kind,
+        }
+    }
+}
 
 /// The template of one format, split into the parts the tools need.
 #[derive(Debug)]
@@ -169,6 +204,7 @@ impl Template {
         lead_value: Option<Value>,
     ) -> Result<Instruction, Mismatch> {
         let mut builder = self.spec.builder();
+        let mut parsed_cond: Option<ParsedCondition<'_>> = None;
 
         if let Some(field) = self.lead {
             let value = lead_value.unwrap_or(Value::Predicate(PREDICATE_TRUE));
@@ -188,9 +224,16 @@ impl Template {
                 Piece::Blank => cursor.skip_blanks(),
                 Piece::Name => read_literal(cursor, self.spec.name)?,
                 Piece::Field(field) => {
-                    let value =
-                        read_modifier(cursor, self.spec.operation, field)?;
-                    builder = set(builder, field.name, value)?;
+                    if field.kind == FieldKind::Condition {
+                        let (parsed, cond) = read_condition(cursor)?;
+                        parsed_cond = Some(parsed);
+                        builder =
+                            set(builder, field.name, Value::Condition(cond))?;
+                    } else {
+                        let value =
+                            read_modifier(cursor, self.spec.operation, field)?;
+                        builder = set(builder, field.name, value)?;
+                    }
                 }
                 Piece::Element(element) => {
                     builder =
@@ -199,7 +242,7 @@ impl Template {
             }
         }
 
-        self.read_operands(cursor, builder)
+        self.read_operands(cursor, builder, parsed_cond)
     }
 
     fn read_operand(
@@ -222,6 +265,7 @@ impl Template {
         &self,
         cursor: &mut Cursor<'_>,
         mut builder: WordBuilder,
+        parsed_cond: Option<ParsedCondition<'_>>,
     ) -> Result<Instruction, Mismatch> {
         if let Some(character) = cursor.peek()
             && !character.is_whitespace()
@@ -231,7 +275,7 @@ impl Template {
             if cursor.eat(".") {
                 let name = cursor.take_while(is_name_char);
 
-                return Err((
+                return Err(Mismatch::at(
                     start,
                     SourceErrorKind::UnknownModifier(format!(".{name}")),
                 ));
@@ -239,7 +283,7 @@ impl Template {
 
             let rest = trailing_text(cursor);
 
-            return Err((
+            return Err(Mismatch::at(
                 start,
                 SourceErrorKind::TrailingText(rest.to_owned()),
             ));
@@ -253,27 +297,38 @@ impl Template {
                 let position = cursor.pos();
 
                 if cursor.at_end() {
-                    return Err((position, SourceErrorKind::MissingOperand));
+                    return Err(Mismatch::at(
+                        position,
+                        SourceErrorKind::MissingOperand,
+                    ));
                 }
 
                 if !comma {
-                    return Err((position, SourceErrorKind::MissingComma));
+                    return Err(Mismatch::at(
+                        position,
+                        SourceErrorKind::MissingComma,
+                    ));
                 }
 
                 cursor.skip_blanks();
             }
 
             if cursor.at_end() {
-                return Err((cursor.pos(), SourceErrorKind::MissingOperand));
+                return Err(Mismatch::at(
+                    cursor.pos(),
+                    SourceErrorKind::MissingOperand,
+                ));
             }
 
             builder = self.read_operand(cursor, operand, builder)?;
         }
 
+        let mut suffix_pos = None;
         if let Some(suffix) = self.suffix {
             cursor.skip_blanks();
             read_literal(cursor, ":")?;
             cursor.skip_blanks();
+            suffix_pos = Some(cursor.pos());
             builder = self.read_operand(cursor, suffix, builder)?;
         }
 
@@ -283,15 +338,45 @@ impl Template {
             let start = cursor.pos();
             let rest = trailing_text(cursor);
 
-            return Err((
+            return Err(Mismatch::at(
                 start,
                 SourceErrorKind::TrailingText(rest.to_owned()),
             ));
         }
 
-        builder
-            .build()
-            .map_err(|error| (0, SourceErrorKind::Encoding(error)))
+        let instruction = builder.build().map_err(|error| {
+            Mismatch::at(0, SourceErrorKind::Encoding(error))
+        })?;
+
+        if self.spec.operation == Operation::Cmp
+            && let Some(kind) = instruction.type_of("type")
+        {
+            let type_pos = suffix_pos.unwrap_or(0);
+            if !kind.is_integer() && !kind.is_float() {
+                return Err(Mismatch::at(
+                    type_pos,
+                    SourceErrorKind::UnsupportedType(kind.name().to_owned()),
+                ));
+            }
+            if let Some(cond) = parsed_cond {
+                let valid = if kind.is_integer() {
+                    !cond.is_float_name
+                } else {
+                    kind.is_float() && cond.is_float_name
+                };
+                if !valid {
+                    return Err(Mismatch::deferred(
+                        type_pos,
+                        cond.position,
+                        SourceErrorKind::UnsupportedCondition(
+                            cond.name.to_owned(),
+                        ),
+                    ));
+                }
+            }
+        }
+
+        Ok(instruction)
     }
 
     /// Writes the canonical text of `instruction`.
@@ -318,12 +403,7 @@ impl Template {
                     if (index >= self.name && index < self.split)
                         || index < self.lhs_start
                     {
-                        write_modifier(
-                            &mut text,
-                            self.spec.operation,
-                            field,
-                            value,
-                        );
+                        write_modifier(&mut text, instruction, field, value);
                     } else {
                         write_operand(&mut text, value);
                     }
@@ -595,7 +675,7 @@ fn read_literal(
             cursor.bump();
             offset += character.len_utf8();
         } else {
-            return Err((
+            return Err(Mismatch::at(
                 start + offset,
                 SourceErrorKind::Expected(format!("{:?}", &literal[offset..])),
             ));
@@ -620,15 +700,57 @@ fn read_modifier(
         }
         FieldKind::Opcode
         | FieldKind::Reserved
+        | FieldKind::Condition
         | FieldKind::Gpr
         | FieldKind::Immediate
         | FieldKind::Width
         | FieldKind::Extension
-        | FieldKind::Offset => Err((
+        | FieldKind::Offset => Err(Mismatch::at(
             cursor.pos(),
             SourceErrorKind::Expected("a modifier".to_owned()),
         )),
     }
+}
+
+fn read_condition<'a>(
+    cursor: &mut Cursor<'a>,
+) -> Result<(ParsedCondition<'a>, Condition), Mismatch> {
+    let position = cursor.pos();
+    let name = cursor.take_while(is_name_char);
+
+    if name.is_empty() {
+        return Err(Mismatch::at(
+            position,
+            SourceErrorKind::Expected("a condition".to_owned()),
+        ));
+    }
+
+    if let Some(cond) = Condition::from_int_name(name) {
+        return Ok((
+            ParsedCondition {
+                position,
+                name,
+                is_float_name: false,
+            },
+            cond,
+        ));
+    }
+
+    if let Some(cond) = Condition::from_float_name(name) {
+        return Ok((
+            ParsedCondition {
+                position,
+                name,
+                is_float_name: true,
+            },
+            cond,
+        ));
+    }
+
+    Err(Mismatch::at(
+        position,
+        SourceErrorKind::UnknownCondition(name.to_owned()),
+    ))
 }
 
 fn read_type(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
@@ -636,15 +758,15 @@ fn read_type(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
     let name = cursor.take_while(is_name_char);
 
     if name.is_empty() {
-        return Err((
+        return Err(Mismatch::at(
             start,
             SourceErrorKind::Expected("a type name".to_owned()),
         ));
     }
 
-    Type::from_name(name)
-        .map(Value::Type)
-        .ok_or_else(|| (start, SourceErrorKind::UnknownType(name.to_owned())))
+    Type::from_name(name).map(Value::Type).ok_or_else(|| {
+        Mismatch::at(start, SourceErrorKind::UnknownType(name.to_owned()))
+    })
 }
 
 fn read_space(
@@ -655,18 +777,18 @@ fn read_space(
     let name = cursor.take_while(is_name_char);
 
     if name.is_empty() {
-        return Err((
+        return Err(Mismatch::at(
             start,
             SourceErrorKind::Expected("an address space".to_owned()),
         ));
     }
 
     let space = AddressSpace::from_name(name).ok_or_else(|| {
-        (start, SourceErrorKind::UnknownSpace(name.to_owned()))
+        Mismatch::at(start, SourceErrorKind::UnknownSpace(name.to_owned()))
     })?;
 
     if !space.supports(operation) {
-        return Err((
+        return Err(Mismatch::at(
             start,
             SourceErrorKind::UnsupportedSpace(name.to_owned()),
         ));
@@ -680,7 +802,7 @@ fn read_cache(
     operation: Operation,
 ) -> Result<Value, Mismatch> {
     let default = CachePolicy::default_for(operation).ok_or_else(|| {
-        (
+        Mismatch::at(
             cursor.pos(),
             SourceErrorKind::Expected("a cache policy".to_owned()),
         )
@@ -698,7 +820,7 @@ fn read_cache(
     };
 
     if !policy.supports(operation) {
-        return Err((
+        return Err(Mismatch::at(
             name_start,
             SourceErrorKind::UnsupportedCache(name.to_owned()),
         ));
@@ -724,6 +846,7 @@ fn read_optional(cursor: &mut Cursor<'_>, field: &'static FieldSpec) -> Value {
             .map(Value::Rounding),
         FieldKind::Bool if name == field.name => Some(Value::Flag(true)),
         FieldKind::Type
+        | FieldKind::Condition
         | FieldKind::Bool
         | FieldKind::Opcode
         | FieldKind::Reserved
@@ -770,7 +893,10 @@ fn read_value(
             RoundingMode::from_name(name)
                 .map(Value::Rounding)
                 .ok_or_else(|| {
-                    (start, SourceErrorKind::UnknownModifier(name.to_owned()))
+                    Mismatch::at(
+                        start,
+                        SourceErrorKind::UnknownModifier(name.to_owned()),
+                    )
                 })
         }
         FieldKind::Bool => {
@@ -780,7 +906,7 @@ fn read_value(
             match name {
                 "true" => Ok(Value::Flag(true)),
                 "false" => Ok(Value::Flag(false)),
-                _ => Err((
+                _ => Err(Mismatch::at(
                     start,
                     SourceErrorKind::Expected(
                         "\"true\" or \"false\"".to_owned(),
@@ -790,11 +916,12 @@ fn read_value(
         }
         FieldKind::Opcode
         | FieldKind::Reserved
+        | FieldKind::Condition
         | FieldKind::Space
         | FieldKind::Cache
         | FieldKind::Width
         | FieldKind::Extension
-        | FieldKind::Offset => Err((
+        | FieldKind::Offset => Err(Mismatch::at(
             cursor.pos(),
             SourceErrorKind::Expected("an operand".to_owned()),
         )),
@@ -813,7 +940,7 @@ fn read_gpr_in(
     let token = cursor.take_while(accept);
 
     if !is_reserved_gpr_name(token) {
-        return Err((
+        return Err(Mismatch::at(
             start,
             SourceErrorKind::InvalidRegister(token.to_owned()),
         ));
@@ -825,7 +952,10 @@ fn read_gpr_in(
         .filter(|index| *index < GPR_COUNT);
 
     index.ok_or_else(|| {
-        (start, SourceErrorKind::RegisterOutOfRange(token.to_owned()))
+        Mismatch::at(
+            start,
+            SourceErrorKind::RegisterOutOfRange(token.to_owned()),
+        )
     })
 }
 
@@ -842,7 +972,7 @@ fn read_predicate_in(
     let token = cursor.take_while(accept);
 
     if !is_reserved_predicate_name(token) {
-        return Err((
+        return Err(Mismatch::at(
             start,
             SourceErrorKind::InvalidRegister(token.to_owned()),
         ));
@@ -859,7 +989,10 @@ fn read_predicate_in(
         .filter(|index| *index < PREDICATE_TRUE);
 
     index.map(Value::Predicate).ok_or_else(|| {
-        (start, SourceErrorKind::RegisterOutOfRange(token.to_owned()))
+        Mismatch::at(
+            start,
+            SourceErrorKind::RegisterOutOfRange(token.to_owned()),
+        )
     })
 }
 
@@ -869,7 +1002,7 @@ fn read_immediate(cursor: &mut Cursor<'_>) -> Result<Value, Mismatch> {
 
     immediate(token)
         .map(Value::Immediate)
-        .map_err(|kind| (start, kind))
+        .map_err(|kind| Mismatch::at(start, kind))
 }
 
 /// The value the immediate text `token` states: a decimal from -2147483648 to
@@ -958,13 +1091,13 @@ fn read_access_type(
     let name = cursor.take_while(is_name_char);
 
     if name.is_empty() {
-        return Err((
+        return Err(Mismatch::at(
             start,
             SourceErrorKind::Expected("a type name".to_owned()),
         ));
     }
 
-    access_type(name).map_err(|kind| (start, kind))
+    access_type(name).map_err(|kind| Mismatch::at(start, kind))
 }
 
 fn access_type(
@@ -993,7 +1126,7 @@ fn read_address(
     let space = read_space(cursor, operation)?;
 
     if !cursor.eat("[") {
-        return Err((
+        return Err(Mismatch::at(
             cursor.pos(),
             SourceErrorKind::Expected("\"[\"".to_owned()),
         ));
@@ -1019,7 +1152,7 @@ fn read_offset(cursor: &mut Cursor<'_>, bits: u32) -> Result<i32, Mismatch> {
             sign
         }
         _ => {
-            return Err((
+            return Err(Mismatch::at(
                 start,
                 SourceErrorKind::Expected("\"+\", \"-\" or \"]\"".to_owned()),
             ));
@@ -1029,17 +1162,17 @@ fn read_offset(cursor: &mut Cursor<'_>, bits: u32) -> Result<i32, Mismatch> {
     let token = cursor.take_while(is_offset_char);
 
     if token.is_empty() {
-        return Err((
+        return Err(Mismatch::at(
             cursor.pos(),
             SourceErrorKind::Expected("an offset".to_owned()),
         ));
     }
 
-    let offset =
-        offset_value(token, sign, bits).map_err(|kind| (start, kind))?;
+    let offset = offset_value(token, sign, bits)
+        .map_err(|kind| Mismatch::at(start, kind))?;
 
     if !cursor.eat("]") {
-        return Err((
+        return Err(Mismatch::at(
             cursor.pos(),
             SourceErrorKind::Expected("\"]\"".to_owned()),
         ));
@@ -1113,17 +1246,27 @@ fn set(
 ) -> Result<WordBuilder, Mismatch> {
     builder
         .set(name, value)
-        .map_err(|error| (0, SourceErrorKind::Encoding(error)))
+        .map_err(|error| Mismatch::at(0, SourceErrorKind::Encoding(error)))
 }
 
 fn write_modifier(
     text: &mut String,
-    operation: Operation,
+    instruction: &Instruction,
     field: &FieldSpec,
     value: Value,
 ) {
+    let operation = instruction.spec().operation;
     match (field.kind, value) {
         (FieldKind::Type, Value::Type(kind)) => text.push_str(kind.name()),
+        (FieldKind::Condition, Value::Condition(cond)) => {
+            let name =
+                if instruction.type_of("type").is_some_and(Type::is_integer) {
+                    cond.int_name().unwrap_or_else(|| cond.float_name())
+                } else {
+                    cond.float_name()
+                };
+            text.push_str(name);
+        }
         (FieldKind::Space, Value::Space(space)) => text.push_str(space.name()),
         (FieldKind::Predicate, Value::Predicate(index)) => {
             write_predicate(text, index);
@@ -1217,6 +1360,7 @@ fn write_operand(text: &mut String, value: Value) {
             let _ = write!(text, "0x{immediate:08x}");
         }
         Value::Offset(_)
+        | Value::Condition(_)
         | Value::Space(_)
         | Value::Width(_)
         | Value::Cache(_)

@@ -2,6 +2,9 @@
 //! rounding modes and memory vocabulary of the ISA, and the operands of its
 //! instructions.
 
+mod condition;
+pub use self::condition::Condition;
+
 mod rounding;
 pub use self::rounding::RoundingMode;
 
@@ -24,6 +27,8 @@ pub enum Value {
     Type(Type),
     /// A rounding mode of the ISA.
     Rounding(RoundingMode),
+    /// A comparison condition code of the ISA.
+    Condition(Condition),
     /// A one-bit flag.
     Flag(bool),
     /// The index of a general-purpose register.

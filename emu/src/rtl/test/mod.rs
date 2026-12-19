@@ -19,7 +19,7 @@ fn compare_step_reports_clear_diagnostics_on_mismatch() {
         offset: 0,
         pc: 0,
         instruction: inst,
-        writeback: Some(Writeback {
+        writeback: Some(Writeback::Gpr {
             register: 1,
             value: 5,
         }),

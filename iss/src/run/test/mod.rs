@@ -10,8 +10,8 @@ use isa::{
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn writeback(register: usize, value: u64) -> Writeback {
-    Writeback { register, value }
+const fn writeback(register: usize, value: u64) -> Writeback {
+    Writeback::Gpr { register, value }
 }
 
 #[test]

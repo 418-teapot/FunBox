@@ -7,9 +7,9 @@ mod test;
 use std::fmt::{Debug, Write as _};
 
 use crate::{
-    AccessWidth, AddressSpace, CachePolicy, Extension, FieldKind, FieldSpec,
-    FormatSpec, GPR_COUNT, GPR_ZERO, INSTRUCTIONS, PC_BITS, PC_RESET,
-    PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode, Type,
+    AccessWidth, AddressSpace, CachePolicy, Condition, Extension, FieldKind,
+    FieldSpec, FormatSpec, GPR_COUNT, GPR_ZERO, INSTRUCTIONS, PC_BITS,
+    PC_RESET, PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode, Type,
 };
 
 const INSTR_WIDTH: u32 = u64::BITS;
@@ -62,6 +62,13 @@ pub fn render() -> Result<String, String> {
         "RoundingMode",
         RoundingMode::ALL,
         RoundingMode::code,
+    );
+    write_enum_object(
+        &mut out,
+        "Comparison condition encodings generated from `isa`.",
+        "Condition",
+        Condition::ALL,
+        Condition::code,
     );
     write_enum_object(
         &mut out,

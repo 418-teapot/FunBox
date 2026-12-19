@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use isa::{AddressSpace, asm};
 use iss::memory::{Memory, MemoryOp};
-use iss::run::Runner;
+use iss::run::{Runner, Writeback};
 
 use super::{diff_program, run_program};
 use crate::protocol::{
@@ -213,10 +213,12 @@ fn build_iss_script(
                 },
             });
         }
-        let (wb_valid, wb_addr, wb_data) =
-            step.writeback.map_or((false, 0, 0), |wb| {
-                (true, code_u8(wb.register as u64), wb.value)
-            });
+        let (wb_valid, wb_addr, wb_data) = match step.writeback {
+            Some(Writeback::Gpr { register, value }) => {
+                (true, code_u8(register as u64), value)
+            }
+            Some(Writeback::Predicate { .. }) | None => (false, 0, 0),
+        };
         let (
             mem_valid,
             mem_is_write,

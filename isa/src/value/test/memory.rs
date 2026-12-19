@@ -106,6 +106,7 @@ fn address_space_and_cache_policy_follow_operation_rules() {
         assert!(space.supports(Operation::Load));
         assert!(space.supports(Operation::Store));
         assert!(!space.supports(Operation::Add));
+        assert!(!space.supports(Operation::Cmp));
     }
 
     for space in [AddressSpace::Const, AddressSpace::Param] {
@@ -113,6 +114,7 @@ fn address_space_and_cache_policy_follow_operation_rules() {
         assert!(space.supports(Operation::Load));
         assert!(!space.supports(Operation::Store));
         assert!(!space.supports(Operation::Add));
+        assert!(!space.supports(Operation::Cmp));
     }
 
     for policy in [
@@ -124,6 +126,7 @@ fn address_space_and_cache_policy_follow_operation_rules() {
     ] {
         assert!(policy.supports(Operation::Load));
         assert!(!policy.supports(Operation::Add));
+        assert!(!policy.supports(Operation::Cmp));
     }
     for policy in [CachePolicy::Wb, CachePolicy::Wt] {
         assert!(!policy.supports(Operation::Load));
@@ -137,6 +140,7 @@ fn address_space_and_cache_policy_follow_operation_rules() {
     ] {
         assert!(policy.supports(Operation::Store));
         assert!(!policy.supports(Operation::Add));
+        assert!(!policy.supports(Operation::Cmp));
     }
     for policy in [CachePolicy::Ca, CachePolicy::Lu, CachePolicy::Cv] {
         assert!(!policy.supports(Operation::Store));
@@ -151,4 +155,5 @@ fn address_space_and_cache_policy_follow_operation_rules() {
         Some(CachePolicy::Wb)
     );
     assert_eq!(CachePolicy::default_for(Operation::Add), None);
+    assert_eq!(CachePolicy::default_for(Operation::Cmp), None);
 }
