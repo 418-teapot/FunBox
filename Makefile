@@ -10,7 +10,7 @@ FLOWS := funbox rust fpga asic tools lit
 
 FPGA_TOOL_TARGETS := fpga fpga-synth fpga-pnr fpga-bitstream \
 	fpga-program fpga-check
-ASIC_TOOL_TARGETS := asic asic-pdk asic-synth asic-sta asic-check
+ASIC_TOOL_TARGETS := asic asic-pdk asic-synth asic-sta asic-pnr asic-check
 
 AVAILABLE_BOARDS := $(notdir $(wildcard boards/*))
 AVAILABLE_PDKS := $(notdir $(wildcard pdks/*))

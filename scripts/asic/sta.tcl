@@ -1,10 +1,16 @@
-# Single-corner pre-layout static timing analysis for OpenSTA.
+# Single-corner static timing analysis for OpenSTA (pre-layout or post-route).
 
 puts "=== CORNER: $::env(STA_CORNER) ==="
 read_liberty $::env(STA_LIB)
 read_verilog $::env(STA_NETLIST)
 link_design $::env(STA_TOP)
 read_sdc $::env(STA_SDC)
+if {[info exists ::env(STA_SPEF)] && $::env(STA_SPEF) ne ""} {
+  read_spef $::env(STA_SPEF)
+}
+if {[info exists ::env(STA_PROPAGATED_CLOCK)] && [string is true -strict $::env(STA_PROPAGATED_CLOCK)]} {
+  set_propagated_clock [all_clocks]
+}
 
 puts "=== CLOCK_MIN_PERIOD_REG2REG ==="
 report_clock_min_period

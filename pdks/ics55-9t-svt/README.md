@@ -2,7 +2,7 @@
 
 ## 适用范围
 
-本文描述基于开源 ICsprout 55nm PDK（`55LLULP 1P6M`，v2 9-Track 标准电压阈值单元库）的前仿综合与静态时序分析目标配置。
+本文描述基于开源 ICsprout 55nm PDK（`55LLULP 1P6M`，v2 9-Track 标准电压阈值单元库）的前仿综合、静态时序分析与块级布局布线目标配置。
 
 ## 工艺库标识
 
@@ -16,7 +16,7 @@
 
 ## 时序角与约束
 
-默认时钟目标为 150 MHz（周期 6.67 ns），I/O 外部延迟预算为周期的 20%，输出负载为 `0.02 pF`。
+默认时钟目标为 200 MHz（周期 5.00 ns），I/O 外部延迟预算为周期的 20%，输出负载为 `0.02 pF`。
 
 | 时序角 | 工艺 / 电压 / 温度 | 用途 |
 |---|---|---|
@@ -29,7 +29,8 @@
 - 工具链需在 `PATH` 中提供 `yosys`、`openroad` 与 OpenSTA（`sta`）。
 - 首次执行综合时由 `fetch.sh` 自动拉取并校验 SHA256 至 `PDK_ROOT`（macOS 默认 `~/Library/Caches/FunBox/pdk`，Linux 默认 `${XDG_CACHE_HOME:-~/.cache}/funbox/pdk`）。
 - `make clean` 保留 `PDK_ROOT` 缓存；`make expunge` 同时清理外部缓存。
-- 本流程为前仿估算（零连线寄生、理想时钟；综合后经 OpenROAD `repair_design` 完成逻辑级高扇出/转换时间修复，不含布局布线连线寄生）。
+- `make asic-sta PDK=ics55-9t-svt`：前仿估算（零连线寄生、理想时钟；综合后经 OpenROAD `repair_design -pre_placement` 完成逻辑级高扇出/转换时间修复）。
+- `make asic-pnr PDK=ics55-9t-svt`：OpenROAD 块级布局布线（Floorplan、PDN、Placement、CTS、Global/Detailed Route），导出布线后网表、DEF 与基于 Tech LEF RC 的 `.spef`，并执行传播时钟 3-corner OpenSTA。
 
 ## 参考资料
 

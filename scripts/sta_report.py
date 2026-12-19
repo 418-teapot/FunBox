@@ -1,4 +1,4 @@
-"""Render Yosys + OpenSTA pre-layout reports; exit 1 on gate failure."""
+"""Render Yosys + OpenSTA timing/area reports; exit 1 on gate failure."""
 
 from __future__ import annotations
 
@@ -125,12 +125,16 @@ class CornerResult:
         return "PASS"
 
 
+DEFAULT_TITLE = "ASIC Pre-Layout Synthesis & STA"
+
+
 @dataclass(frozen=True)
 class StaReportSnapshot:
     """Immutable view consumed by the Rich renderer and timing gate."""
 
     area: AreaSummary | None
     corners: tuple[CornerResult, ...]
+    title: str = DEFAULT_TITLE
     pdk: str | None = None
     library: str | None = None
     top: str | None = None
@@ -368,6 +372,7 @@ def build_snapshot(
     nand2_area_um2: float | None = None,
     signoff_corner: str | None = None,
     blackbox_modules: Sequence[str] = (),
+    title: str = DEFAULT_TITLE,
     stat_path: str | None = None,
     sta_paths: Sequence[tuple[str, str]] = (),
 ) -> StaReportSnapshot:
@@ -392,6 +397,7 @@ def build_snapshot(
     return StaReportSnapshot(
         area=area,
         corners=corners,
+        title=title,
         pdk=pdk,
         library=library,
         top=top,
@@ -506,9 +512,7 @@ def _render_header(console: Console, snapshot: StaReportSnapshot) -> None:
     failed = sta == "FAILED" or timing == "FAIL"
     unknown = "UNKNOWN" in (sta, timing)
     border = "red" if failed else "yellow" if unknown else "green"
-    console.print(
-        _panel("ASIC Pre-Layout Synthesis & STA", grid, border_style=border)
-    )
+    console.print(_panel(snapshot.title, grid, border_style=border))
 
 
 def _render_timing(
@@ -748,6 +752,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="blackbox module name excluded from stdcell counts (repeatable)",
     )
+    parser.add_argument(
+        "--title",
+        default=DEFAULT_TITLE,
+        help="report header title",
+    )
     parser.add_argument("--width", type=int, help="render width in columns")
     return parser
 
@@ -803,6 +812,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         nand2_area_um2=args.nand2_area,
         signoff_corner=args.signoff_corner,
         blackbox_modules=args.blackbox,
+        title=args.title,
         stat_path=str(stat_path),
         sta_paths=args.sta,
     )
