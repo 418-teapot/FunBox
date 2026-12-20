@@ -18,7 +18,7 @@ fn semantic_round_trips_all_instruction_forms_against_documented_words()
                 rounding: RoundingMode::None,
                 sat: false,
             },
-            0x0080_0042_0c00_0000_u64,
+            0x1000_0042_0c00_0000_u64,
         ),
         (
             SemanticInst::Add {
@@ -29,7 +29,7 @@ fn semantic_round_trips_all_instruction_forms_against_documented_words()
                 rounding: RoundingMode::None,
                 sat: false,
             },
-            0x0100_0042_dead_beef,
+            0x1080_0042_dead_beef,
         ),
         (
             SemanticInst::Cmp {
@@ -39,7 +39,7 @@ fn semantic_round_trips_all_instruction_forms_against_documented_words()
                 ty: Type::U64,
                 cond: Condition::Oeq,
             },
-            0x0280_4001_0800_0000,
+            0x2000_4001_0800_0000,
         ),
         (
             SemanticInst::Cmp {
@@ -49,7 +49,7 @@ fn semantic_round_trips_all_instruction_forms_against_documented_words()
                 ty: Type::S32,
                 cond: Condition::Olt,
             },
-            0x030d_00c5_dead_beef,
+            0x208d_00c5_dead_beef,
         ),
         (
             SemanticInst::Load {
@@ -67,7 +67,7 @@ fn semantic_round_trips_all_instruction_forms_against_documented_words()
                 ext: Extension::Sign,
                 cache: CachePolicy::Cv,
             },
-            0x01de_7ffe_01ff_ffff,
+            0x305e_7ffe_01ff_ffff,
         ),
         (
             SemanticInst::Store {
@@ -84,7 +84,7 @@ fn semantic_round_trips_all_instruction_forms_against_documented_words()
                 width: AccessWidth::W64,
                 cache: CachePolicy::Wt,
             },
-            0x023f_703e_fcff_ffff,
+            0x30bf_703e_fcff_ffff,
         ),
         (
             SemanticInst::Br {
@@ -94,9 +94,9 @@ fn semantic_round_trips_all_instruction_forms_against_documented_words()
                 },
                 offset: -2,
             },
-            0x0380_3000_02ff_fffe,
+            0x0100_3000_02ff_fffe,
         ),
-        (SemanticInst::Exit, 0x0400_0000_0000_0000),
+        (SemanticInst::Exit, 0x0080_0000_0000_0000),
     ];
 
     for (semantic, expected_word) in cases {
@@ -187,11 +187,11 @@ fn semantic_round_trips_boundary_values_and_clears_reserved_bits() -> TestResult
         assert_eq!(encoded.semantic()?, semantic);
     }
 
-    let dirty_exit = decode(0x047f_ffff_ffff_ffff)?;
+    let dirty_exit = decode(0x00ff_ffff_ffff_ffff)?;
     assert_eq!(dirty_exit.semantic()?, SemanticInst::Exit);
-    assert_eq!(SemanticInst::Exit.encode()?.word(), 0x0400_0000_0000_0000);
+    assert_eq!(SemanticInst::Exit.encode()?.word(), 0x0080_0000_0000_0000);
 
-    let dirty_br = decode(0x0380_7000_0000_0004 | (1 << 50))?;
+    let dirty_br = decode(0x0100_7000_0000_0004 | (1 << 50))?;
     let expected_br = SemanticInst::Br {
         guard: Guard {
             pred: u8::try_from(PREDICATE_TRUE)?,
@@ -200,7 +200,7 @@ fn semantic_round_trips_boundary_values_and_clears_reserved_bits() -> TestResult
         offset: 4,
     };
     assert_eq!(dirty_br.semantic()?, expected_br);
-    assert_eq!(expected_br.encode()?.word(), 0x0380_7000_0000_0004);
+    assert_eq!(expected_br.encode()?.word(), 0x0100_7000_0000_0004);
 
     Ok(())
 }

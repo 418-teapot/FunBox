@@ -20,6 +20,9 @@ final case class BitField(msb: Int, lsb: Int) {
 
 /** Helper constructors for assembling 64-bit instruction words in tests. */
 object Encoding {
+  private def encodeOpcode(group: Int, minor: Int): BigInt =
+    OpcodeField.Group.place(group) | OpcodeField.Minor.place(minor)
+
   def encodeAdd(
       opType: Int,
       rounding: Int = RoundingMode.None,
@@ -28,7 +31,7 @@ object Encoding {
       rs1: Int,
       rs2: Int
   ): BigInt = {
-    Format.Opcode.place(Opcode.Add) |
+    encodeOpcode(OpcodeGroup.Arithmetic, OpcodeMinor.Add) |
       Format.RR.Type.place(opType) |
       Format.RR.Rounding.place(rounding) |
       Format.RR.Sat.place(if (sat) 1 else 0) |
@@ -45,7 +48,7 @@ object Encoding {
       rs1: Int,
       imm: Long
   ): BigInt = {
-    Format.Opcode.place(Opcode.Addi) |
+    encodeOpcode(OpcodeGroup.Arithmetic, OpcodeMinor.Addi) |
       Format.RI.Type.place(opType) |
       Format.RI.Rounding.place(rounding) |
       Format.RI.Sat.place(if (sat) 1 else 0) |
@@ -65,7 +68,7 @@ object Encoding {
       ext: Int = Extension.Zero,
       offset: Int = 0
   ): BigInt = {
-    Format.Opcode.place(Opcode.Load) |
+    encodeOpcode(OpcodeGroup.Memory, OpcodeMinor.Load) |
       Format.Load.Space.place(space) |
       Format.Load.Width.place(width) |
       Format.Load.Cache.place(cache) |
@@ -87,7 +90,7 @@ object Encoding {
       rs: Int,
       offset: Int = 0
   ): BigInt = {
-    Format.Opcode.place(Opcode.Store) |
+    encodeOpcode(OpcodeGroup.Memory, OpcodeMinor.Store) |
       Format.Store.Space.place(space) |
       Format.Store.Width.place(width) |
       Format.Store.Cache.place(cache) |
@@ -105,7 +108,7 @@ object Encoding {
       rs1: Int,
       rs2: Int
   ): BigInt = {
-    Format.Opcode.place(Opcode.Cmp) |
+    encodeOpcode(OpcodeGroup.Comparison, OpcodeMinor.Cmp) |
       Format.CmpRR.Type.place(opType) |
       Format.CmpRR.Cond.place(cond) |
       Format.CmpRR.Pd.place(pd) |
@@ -120,7 +123,7 @@ object Encoding {
       rs1: Int,
       imm: Long
   ): BigInt = {
-    Format.Opcode.place(Opcode.Cmpi) |
+    encodeOpcode(OpcodeGroup.Comparison, OpcodeMinor.Cmpi) |
       Format.CmpRI.Type.place(opType) |
       Format.CmpRI.Cond.place(cond) |
       Format.CmpRI.Pd.place(pd) |
@@ -133,11 +136,12 @@ object Encoding {
       predInv: Boolean = false,
       offset: Int = 0
   ): BigInt = {
-    Format.Opcode.place(Opcode.Br) |
+    encodeOpcode(OpcodeGroup.Control, OpcodeMinor.Br) |
       Format.Br.Pred.place(pred) |
       Format.Br.PredInv.place(if (predInv) 1 else 0) |
       Format.Br.Offset.place(BigInt(offset))
   }
 
-  def encodeExit(): BigInt = Format.Opcode.place(Opcode.Exit)
+  def encodeExit(): BigInt =
+    encodeOpcode(OpcodeGroup.Control, OpcodeMinor.Exit)
 }

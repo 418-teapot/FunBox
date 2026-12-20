@@ -8,7 +8,7 @@ use crate::{SourceErrorKind as Kind, assemble, disassemble, text};
 fn exit_assembles_and_disassembles() -> TestResult {
     let insts = assemble("exit\n")?;
     assert_eq!(insts.len(), 1);
-    assert_eq!(insts[0].word(), 0x0400_0000_0000_0000);
+    assert_eq!(insts[0].word(), 0x0080_0000_0000_0000);
     assert_eq!(text(&insts[0]), "exit");
     assert_eq!(disassemble(&insts), "exit\n");
     Ok(())

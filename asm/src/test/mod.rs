@@ -91,16 +91,16 @@ fn all_reserved_bits(instruction: &Instruction) -> u64 {
 #[test]
 fn the_tools_round_trip_the_documented_words() -> TestResult {
     let cases = [
-        ("r1 = add r2, r3 : u64", 0x0080_0042_0c00_0000_u64),
-        ("r1 = add r2, 0xdeadbeef : u64", 0x0100_0042_dead_beef),
-        ("r1 = add r2, 0xffffffff : u64", 0x0100_0042_ffff_ffff),
-        ("r5 = add.rne.sat r6, r7 : f32", 0x00a0_c146_1c00_0000),
-        ("r63 = add r62, 0xffffffff : s32", 0x010c_0ffe_ffff_ffff),
-        ("r0 = add.sat r1, 0x80000000 : u8", 0x0118_4001_8000_0000),
-        ("r63 = add.rtz r62, 0xffffffff : f16", 0x0129_0ffe_ffff_ffff),
+        ("r1 = add r2, r3 : u64", 0x1000_0042_0c00_0000_u64),
+        ("r1 = add r2, 0xdeadbeef : u64", 0x1080_0042_dead_beef),
+        ("r1 = add r2, 0xffffffff : u64", 0x1080_0042_ffff_ffff),
+        ("r5 = add.rne.sat r6, r7 : f32", 0x1020_c146_1c00_0000),
+        ("r63 = add r62, 0xffffffff : s32", 0x108c_0ffe_ffff_ffff),
+        ("r0 = add.sat r1, 0x80000000 : u8", 0x1098_4001_8000_0000),
+        ("r63 = add.rtz r62, 0xffffffff : f16", 0x10a9_0ffe_ffff_ffff),
         (
             "r0 = add.rup.sat r1, 0x80000000 : f32",
-            0x0122_4001_8000_0000,
+            0x10a2_4001_8000_0000,
         ),
     ];
 

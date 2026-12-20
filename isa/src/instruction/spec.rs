@@ -19,6 +19,107 @@ pub enum Category {
     Control,
 }
 
+impl Category {
+    /// Every instruction category ordered by its 3-bit `group` encoding.
+    pub const ALL: &[Self] = &[
+        Self::Control,
+        Self::Arithmetic,
+        Self::Comparison,
+        Self::Memory,
+    ];
+
+    /// The 3-bit `group[62:60]` encoding of this category.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Control => 0,
+            Self::Arithmetic => 1,
+            Self::Comparison => 2,
+            Self::Memory => 3,
+        }
+    }
+}
+
+/// Structured `1 + 3 + 5` primary opcode (`V[63]`, `group[62:60]`,
+/// `minor[59:55]`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Opcode {
+    vector: bool,
+    group: Category,
+    minor: u8,
+}
+
+impl Opcode {
+    /// Reserved all-zero 9-bit opcode (`0x000`), invalid for all instructions.
+    pub const RESERVED_ZERO: u64 = 0x000;
+    /// Reserved all-ones 9-bit opcode (`0x1ff`), invalid for all instructions.
+    pub const RESERVED_MAX: u64 = 0x1ff;
+    /// Bit position of the vector flag within the 9-bit opcode.
+    pub const VECTOR_BIT: u32 = 8;
+    /// Bit offset of the 3-bit `group` field within the 9-bit opcode.
+    pub const GROUP_LSB: u32 = 5;
+    /// Bit width of the functional group field.
+    pub const GROUP_WIDTH: u32 = 3;
+    /// Bit offset of the 5-bit `minor` field within the 9-bit opcode.
+    pub const MINOR_LSB: u32 = 0;
+    /// Bit width of the minor opcode field.
+    pub const MINOR_WIDTH: u32 = 5;
+
+    /// Constructs a validated scalar (`V = 0`) opcode from `group` and 5-bit
+    /// `minor`, returning `None` if `minor` overflows 5 bits or encodes
+    /// [`Self::RESERVED_ZERO`].
+    #[must_use]
+    pub const fn try_scalar(group: Category, minor: u8) -> Option<Self> {
+        if minor >= (1 << Self::MINOR_WIDTH) {
+            return None;
+        }
+        let op = Self {
+            vector: false,
+            group,
+            minor,
+        };
+        if op.code() == Self::RESERVED_ZERO {
+            return None;
+        }
+        Some(op)
+    }
+
+    pub(crate) const fn scalar(group: Category, minor: u8) -> Self {
+        Self {
+            vector: false,
+            group,
+            minor,
+        }
+    }
+
+    /// Whether this opcode selects a vector (`V = 1`) instruction.
+    #[must_use]
+    pub const fn is_vector(self) -> bool {
+        self.vector
+    }
+
+    /// The functional category encoded in `group[62:60]`.
+    #[must_use]
+    pub const fn group(self) -> Category {
+        self.group
+    }
+
+    /// The 5-bit `minor[59:55]` code within the functional group.
+    #[must_use]
+    pub const fn minor(self) -> u8 {
+        self.minor
+    }
+
+    /// The packed 9-bit opcode value carried in instruction bits `[63:55]`.
+    #[must_use]
+    pub const fn code(self) -> u64 {
+        let v = if self.vector { 1_u64 } else { 0_u64 };
+        (v << Self::VECTOR_BIT)
+            | ((self.group.code() as u64) << Self::GROUP_LSB)
+            | ((self.minor as u64) << Self::MINOR_LSB)
+    }
+}
+
 /// The operation an instruction performs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
@@ -51,8 +152,8 @@ pub struct InstructionSpec {
     pub operation: Operation,
     /// The format that states the layout of the instruction.
     pub format: &'static FormatSpec,
-    /// The value the opcode field of the format carries.
-    pub opcode: u64,
+    /// The structured opcode carried in the format's opcode field.
+    pub opcode: Opcode,
 }
 
 impl InstructionSpec {
@@ -83,7 +184,7 @@ impl InstructionSpec {
 
         while index < fields.len() {
             if matches!(fields[index].kind, FieldKind::Opcode) {
-                return self.opcode << fields[index].lsb;
+                return self.opcode.code() << fields[index].lsb;
             }
             index += 1;
         }
@@ -369,7 +470,7 @@ pub static ADD_RR: InstructionSpec = InstructionSpec {
     category: Category::Arithmetic,
     operation: Operation::Add,
     format: &FORMAT_RR,
-    opcode: 0x01,
+    opcode: Opcode::scalar(Category::Arithmetic, 0),
 };
 
 /// The `add` instruction, in the register-immediate format.
@@ -380,7 +481,7 @@ pub static ADD_RI: InstructionSpec = InstructionSpec {
     category: Category::Arithmetic,
     operation: Operation::Add,
     format: &FORMAT_RI,
-    opcode: 0x02,
+    opcode: Opcode::scalar(Category::Arithmetic, 1),
 };
 
 /// The `load` instruction, in the load format.
@@ -391,7 +492,7 @@ pub static LOAD: InstructionSpec = InstructionSpec {
     category: Category::Memory,
     operation: Operation::Load,
     format: &FORMAT_LOAD,
-    opcode: 0x03,
+    opcode: Opcode::scalar(Category::Memory, 0),
 };
 
 /// The `store` instruction, in the store format.
@@ -402,7 +503,7 @@ pub static STORE: InstructionSpec = InstructionSpec {
     category: Category::Memory,
     operation: Operation::Store,
     format: &FORMAT_STORE,
-    opcode: 0x04,
+    opcode: Opcode::scalar(Category::Memory, 1),
 };
 
 /// The `cmp` instruction, in the two-register format.
@@ -413,7 +514,7 @@ pub static CMP_RR: InstructionSpec = InstructionSpec {
     category: Category::Comparison,
     operation: Operation::Cmp,
     format: &FORMAT_CMP_RR,
-    opcode: 0x05,
+    opcode: Opcode::scalar(Category::Comparison, 0),
 };
 
 /// The `cmp` instruction, in the register-immediate format.
@@ -424,7 +525,7 @@ pub static CMP_RI: InstructionSpec = InstructionSpec {
     category: Category::Comparison,
     operation: Operation::Cmp,
     format: &FORMAT_CMP_RI,
-    opcode: 0x06,
+    opcode: Opcode::scalar(Category::Comparison, 1),
 };
 
 /// The `br` instruction, in the branch format.
@@ -435,7 +536,7 @@ pub static BR: InstructionSpec = InstructionSpec {
     category: Category::Control,
     operation: Operation::Br,
     format: &FORMAT_BR,
-    opcode: 0x07,
+    opcode: Opcode::scalar(Category::Control, 2),
 };
 
 /// The `exit` instruction, in the exit format.
@@ -446,7 +547,7 @@ pub static EXIT: InstructionSpec = InstructionSpec {
     category: Category::Control,
     operation: Operation::Exit,
     format: &FORMAT_EXIT,
-    opcode: 0x08,
+    opcode: Opcode::scalar(Category::Control, 1),
 };
 
 /// Every instruction the core implements.

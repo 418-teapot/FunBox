@@ -233,7 +233,7 @@ fn poll_decodes_predicate_writeback_fields_in_mem_flags1() {
 fn poll_decodes_halted_bit_6_in_wb_flags() {
     let mut retire_halt = vec![0x5A, 0x90];
     retire_halt.extend_from_slice(&0x30_u64.to_le_bytes());
-    retire_halt.extend_from_slice(&0x0400_0000_0000_0000_u64.to_le_bytes());
+    retire_halt.extend_from_slice(&0x0080_0000_0000_0000_u64.to_le_bytes());
     retire_halt.push(0x40); // wb_valid=0, halted=1, wb_addr=0
     retire_halt.extend_from_slice(&0_u64.to_le_bytes());
     retire_halt.push(0x00);
@@ -247,7 +247,7 @@ fn poll_decodes_halted_bit_6_in_wb_flags() {
         client.poll(),
         Ok(PollEvent::Retire(RetireEvent {
             pc: 0x30,
-            word: 0x0400_0000_0000_0000,
+            word: 0x0080_0000_0000_0000,
             wb: GprWriteback {
                 valid: false,
                 addr: 0,

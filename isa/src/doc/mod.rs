@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use crate::{
     AccessWidth, AddressSpace, CachePolicy, Category, Condition, ElementKind,
     Extension, FieldKind, FieldSpec, FormatSpec, GPR_COUNT, GPR_ZERO,
-    INSTRUCTIONS, InstructionSpec, Operation, PC_BITS, PC_RESET,
+    INSTRUCTIONS, InstructionSpec, Opcode, Operation, PC_BITS, PC_RESET,
     PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode, Type, bytecode,
 };
 
@@ -75,6 +75,7 @@ fn write_overview(out: &mut String) {
 }
 
 fn write_encoding_tables(out: &mut String) {
+    let opcode_w = field_width_or(FieldKind::Opcode, 9);
     let type_w = field_width_or(FieldKind::Type, 5);
     let round_w = field_width_or(FieldKind::Rounding, 3);
     let cond_w = field_width_or(FieldKind::Condition, 4);
@@ -86,14 +87,103 @@ fn write_encoding_tables(out: &mut String) {
     let _ = writeln!(out, "## 2. 编码表");
     let _ = writeln!(out);
 
+    write_opcode_table(out, opcode_w);
     write_type_table(out, type_w);
     write_rounding_table(out, round_w);
     write_condition_table(out, cond_w);
     write_memory_tables(out, space_w, width_w, ext_w, cache_w);
 }
 
+fn opcode_lsb_or(fallback: u32) -> u32 {
+    for spec in INSTRUCTIONS {
+        for field in spec.format.fields {
+            if field.kind == FieldKind::Opcode {
+                return field.lsb;
+            }
+        }
+    }
+    fallback
+}
+
+fn write_opcode_table(out: &mut String, width: usize) {
+    let base = opcode_lsb_or(55);
+    let vector_bit = base + Opcode::VECTOR_BIT;
+    let group_start = base + Opcode::GROUP_LSB;
+    let group_end = group_start + Opcode::GROUP_WIDTH - 1;
+    let minor_start = base + Opcode::MINOR_LSB;
+    let minor_end = minor_start + Opcode::MINOR_WIDTH - 1;
+
+    let _ = writeln!(out, "### 2.1 操作码（`opcode`，{width} 位）");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "操作码位于指令字 `[{vector_bit}:{base}]`，采用 `1 + {} + {}` 结构：`V`（1 位，`0` 表示标量指令）、`group`（{} 位，功能分组）与 `minor`（{} 位，组内操作码）。`{:#05x}` 与 `{:#05x}` 为保留非法操作码。",
+        Opcode::GROUP_WIDTH,
+        Opcode::MINOR_WIDTH,
+        Opcode::GROUP_WIDTH,
+        Opcode::MINOR_WIDTH,
+        Opcode::RESERVED_ZERO,
+        Opcode::RESERVED_MAX,
+    );
+    let _ = writeln!(out);
+
+    let vector_range = format!("{vector_bit}");
+    let group_range = format!("{group_end}:{group_start}");
+    let minor_range = format!("{minor_end}:{minor_start}");
+    write_bitfield_cells(
+        out,
+        &[
+            (&vector_range, "V"),
+            (&group_range, "group"),
+            (&minor_range, "minor"),
+        ],
+    );
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "| `group` | 二进制 | 分类 | 当前指令 |");
+    let _ = writeln!(out, "| --- | --- | --- | --- |");
+
+    for category in Category::ALL.iter().copied() {
+        let code = category.code();
+        let inst_list = format_group_instructions(category);
+        let _ = writeln!(
+            out,
+            "| `{code}` | `0b{code:03b}` | {} | {inst_list} |",
+            category_name(category),
+        );
+    }
+    let _ = writeln!(out);
+}
+
+fn format_group_instructions(category: Category) -> String {
+    let mut grouped: Vec<(&'static str, Vec<u64>)> = Vec::new();
+    for spec in INSTRUCTIONS.iter().copied() {
+        if spec.category != category {
+            continue;
+        }
+        if let Some((_, codes)) =
+            grouped.iter_mut().find(|(name, _)| *name == spec.name)
+        {
+            codes.push(spec.opcode.code());
+        } else {
+            grouped.push((spec.name, vec![spec.opcode.code()]));
+        }
+    }
+
+    let entries: Vec<String> = grouped
+        .into_iter()
+        .map(|(name, codes)| {
+            let code_list: Vec<String> =
+                codes.into_iter().map(|c| format!("`{c:#05x}`")).collect();
+            format!("`{name}`（{}）", code_list.join("、"))
+        })
+        .collect();
+
+    entries.join("、")
+}
+
 fn write_type_table(out: &mut String, width: usize) {
-    let _ = writeln!(out, "### 2.1 操作数类型（`type`，{width} 位）");
+    let _ = writeln!(out, "### 2.2 操作数类型（`type`，{width} 位）");
     let _ = writeln!(out);
     let _ = writeln!(out, "| 名称 | 编码 | 位宽 | 说明 |");
     let _ = writeln!(out, "| --- | --- | --- | --- |");
@@ -112,7 +202,7 @@ fn write_type_table(out: &mut String, width: usize) {
 }
 
 fn write_rounding_table(out: &mut String, width: usize) {
-    let _ = writeln!(out, "### 2.2 舍入模式（`rounding`，{width} 位）");
+    let _ = writeln!(out, "### 2.3 舍入模式（`rounding`，{width} 位）");
     let _ = writeln!(out);
     let _ = writeln!(out, "| 修饰符 | 编码 | 说明 |");
     let _ = writeln!(out, "| --- | --- | --- |");
@@ -131,7 +221,7 @@ fn write_rounding_table(out: &mut String, width: usize) {
 
 fn write_condition_table(out: &mut String, width: usize) {
     let _ =
-        writeln!(out, "### 2.3 比较条件（`cond`，{width} 位 `[U, L, G, E]`）");
+        writeln!(out, "### 2.4 比较条件（`cond`，{width} 位 `[U, L, G, E]`）");
     let _ = writeln!(out);
     let _ = writeln!(out, "| 编码 | `ULGE` | 浮点名 | 整数名 | 说明 |");
     let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
@@ -158,7 +248,7 @@ fn write_memory_tables(
     ext_w: usize,
     cache_w: usize,
 ) {
-    let _ = writeln!(out, "### 2.4 访存编码");
+    let _ = writeln!(out, "### 2.5 访存编码");
     let _ = writeln!(out);
 
     let _ = writeln!(out, "#### 地址空间（`space`，{space_w} 位）");
@@ -246,10 +336,10 @@ fn write_instructions(out: &mut String) {
         let sig = spec.format.syntax.render_signature(spec.name);
         let _ = writeln!(
             out,
-            "| {} | `{}` | `{:#04x}` | `{sig}` | {} |",
+            "| {} | `{}` | `{:#05x}` | `{sig}` | {} |",
             category_name(spec.category),
             spec.name,
-            spec.opcode,
+            spec.opcode.code(),
             spec.summary
         );
     }
@@ -300,8 +390,9 @@ fn write_instruction_detail(
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "操作码：`{:#04x}`（`{:0opcode_w$b}`）。",
-        spec.opcode, spec.opcode
+        "操作码：`{:#05x}`（`{:0opcode_w$b}`）。",
+        spec.opcode.code(),
+        spec.opcode.code()
     );
     let _ = writeln!(out);
 
@@ -389,7 +480,7 @@ fn write_field_summary(
 }
 
 fn write_ascii_bitfield_box(out: &mut String, format: &FormatSpec) {
-    let cells: Vec<(String, &'static str, usize)> = format
+    let ranges: Vec<(String, &'static str)> = format
         .fields
         .iter()
         .map(|field| {
@@ -398,9 +489,20 @@ fn write_ascii_bitfield_box(out: &mut String, format: &FormatSpec) {
             } else {
                 format!("{}:{}", field.msb, field.lsb)
             };
-            let width = range.len().max(field.name.len());
-            (range, field.name, width)
+            (range, field.name)
         })
+        .collect();
+    let pairs: Vec<(&str, &str)> = ranges
+        .iter()
+        .map(|(range, name)| (range.as_str(), *name))
+        .collect();
+    write_bitfield_cells(out, &pairs);
+}
+
+fn write_bitfield_cells(out: &mut String, pairs: &[(&str, &str)]) {
+    let cells: Vec<(&str, &str, usize)> = pairs
+        .iter()
+        .map(|&(range, name)| (range, name, range.len().max(name.len())))
         .collect();
 
     let mut border = String::from("+");

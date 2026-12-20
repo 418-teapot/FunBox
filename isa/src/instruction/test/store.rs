@@ -20,7 +20,7 @@ const FULL: StoreFields = StoreFields {
 fn store_encodes_documented_word_and_accessors() -> TestResult {
     let built = store(FULL)?;
 
-    assert_eq!(built.word(), 0x023f_703e_fcff_ffff);
+    assert_eq!(built.word(), 0x30bf_703e_fcff_ffff);
     assert_eq!(built.space_of("space"), Some(AddressSpace::Local));
     assert_eq!(built.width_of("width"), Some(AccessWidth::W64));
     assert_eq!(built.cache_of("cache"), Some(CachePolicy::Wt));

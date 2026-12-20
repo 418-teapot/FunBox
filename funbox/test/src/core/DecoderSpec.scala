@@ -7,56 +7,30 @@ import funbox.isa._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class DecoderSpec extends AnyFlatSpec {
-  // Independent golden instruction encodings verified against isa/src/instruction/spec.rs:
-  // r5 = add.sat r12, r29 : s32:
-  //   opcode=0x01 << 55 = 0x0080_0000_0000_0000
-  //   type=S32(3) << 50 = 0x000c_0000_0000_0000
-  //   rounding=0 << 47
-  //   sat=1 << 46       = 0x0000_4000_0000_0000
-  //   rd=5 << 38        = 0x0000_0140_0000_0000
-  //   rs1=12 << 32      = 0x0000_000c_0000_0000
-  //   rs2=29 << 26      = 0x0000_0000_7400_0000
-  private val addGolden = BigInt("008c414c74000000", 16)
+  // Golden instruction encodings verified against isa/src/instruction/spec.rs:
+  // r5 = add.sat r12, r29 : s32
+  private val addGolden = BigInt("100c414c74000000", 16)
 
-  // r63 = add.rne r1, 0xdeadbeef : u64:
-  //   opcode=0x02 << 55 = 0x0100_0000_0000_0000
-  //   type=U64(0) << 50 = 0x0000_0000_0000_0000
-  //   rounding=1 << 47  = 0x0000_8000_0000_0000
-  //   sat=0 << 46
-  //   rd=63 << 38       = 0x0000_0fc0_0000_0000
-  //   rs1=1 << 32       = 0x0000_0001_0000_0000
-  //   imm=0xdeadbeef    = 0x0000_0000_dead_beef
-  private val addiGolden = BigInt("01008fc1deadbeef", 16)
+  // r63 = add.rne r1, 0xdeadbeef : u64
+  private val addiGolden = BigInt("10808fc1deadbeef", 16)
 
-  // @p3 r7 = load.cg global[r2-16] : s16:
-  private val loadGolden = BigInt("0194b1c201fffff0", 16)
+  // @p3 r7 = load.cg global[r2-16] : s16
+  private val loadGolden = BigInt("3014b1c201fffff0", 16)
 
-  // @pt shared[r4+64] = store.wt r9 : u32:
-  private val storeGolden = BigInt("022b700424000040", 16)
+  // @pt shared[r4+64] = store.wt r9 : u32
+  private val storeGolden = BigInt("30ab700424000040", 16)
 
-  // @!p3 br -2:
-  private val brNegGolden = BigInt("0380300002fffffe", 16)
+  // @!p3 br -2
+  private val brNegGolden = BigInt("0100300002fffffe", 16)
 
-  // exit:
-  private val exitGolden = BigInt("0400000000000000", 16)
+  // exit
+  private val exitGolden = BigInt("0080000000000000", 16)
 
-  // p3 = cmp.lt r12, r29 : s32:
-  //   opcode=0x05 << 55 = 0x0280_0000_0000_0000
-  //   type=S32(3) << 50 = 0x000c_0000_0000_0000
-  //   cond=Olt(4) << 46 = 0x0001_0000_0000_0000
-  //   pd=3 << 38        = 0x0000_00c0_0000_0000
-  //   rs1=12 << 32      = 0x0000_000c_0000_0000
-  //   rs2=29 << 26      = 0x0000_0000_7400_0000
-  private val cmpGolden = BigInt("028d00cc74000000", 16)
+  // p3 = cmp.lt r12, r29 : s32
+  private val cmpGolden = BigInt("200d00cc74000000", 16)
 
-  // p6 = cmp.ge r1, 0xdeadbeef : u64:
-  //   opcode=0x06 << 55 = 0x0300_0000_0000_0000
-  //   type=U64(0) << 50 = 0x0000_0000_0000_0000
-  //   cond=Oge(3) << 46 = 0x0000_c000_0000_0000
-  //   pd=6 << 38        = 0x0000_0180_0000_0000
-  //   rs1=1 << 32       = 0x0000_0001_0000_0000
-  //   imm=0xdeadbeef    = 0x0000_0000_dead_beef
-  private val cmpiGolden = BigInt("0300c181deadbeef", 16)
+  // p6 = cmp.ge r1, 0xdeadbeef : u64
+  private val cmpiGolden = BigInt("2080c181deadbeef", 16)
 
   private val allFloats = FpFormatTable.specs.map(_.opType)
 
@@ -228,14 +202,50 @@ class DecoderSpec extends AnyFlatSpec {
         rs1 = 1,
         imm = 1L
       )
+      val reservedMaxWord = BigInt("ff80000000000000", 16)
+      val vectorTaggedWords = Seq(
+        addGolden,
+        addiGolden,
+        loadGolden,
+        storeGolden,
+        brNegGolden,
+        exitGolden,
+        cmpGolden,
+        cmpiGolden
+      ).map(_ | OpcodeField.Vector.place(1))
+      val undefinedGroupWords = (4 to 7).map { group =>
+        OpcodeField.Group.place(group) | OpcodeField.Minor.place(0) |
+          Format.CmpRR.Cond.place(Condition.Oeq) | Format.RR.Rd.place(1)
+      }
+      val undefinedMinorWords = Seq(
+        (OpcodeGroup.Control, 0),
+        (OpcodeGroup.Control, 3),
+        (OpcodeGroup.Control, 31),
+        (OpcodeGroup.Arithmetic, 2),
+        (OpcodeGroup.Arithmetic, 31),
+        (OpcodeGroup.Comparison, 2),
+        (OpcodeGroup.Comparison, 31),
+        (OpcodeGroup.Memory, 2),
+        (OpcodeGroup.Memory, 31)
+      ).map { case (group, minor) =>
+        OpcodeField.Group.place(group) | OpcodeField.Minor.place(minor) |
+          Format.CmpRR.Cond.place(Condition.Oeq) | Format.RR.Rd.place(1) |
+          Format.CmpRR.Pd.place(1)
+      }
       val invalidWords =
-        invalidRoundingWords ++ reservedTypeWords ++ Seq(boolAddi, BigInt(0))
+        invalidRoundingWords ++ reservedTypeWords ++
+          Seq(boolAddi, BigInt(0), reservedMaxWord) ++
+          vectorTaggedWords ++ undefinedGroupWords ++ undefinedMinorWords
 
       invalidWords.foreach { word =>
         dut.io.word.poke(word.U(64.W))
         dut.clock.step()
         dut.io.out.func.expect(FuncType.None)
         dut.io.out.wbEn.expect(false.B)
+        dut.io.out.predWbEn.expect(false.B)
+        dut.io.out.isCmp.expect(false.B)
+        dut.io.out.isExit.expect(false.B)
+        dut.io.out.mem.isStore.expect(false.B)
       }
     }
   }
@@ -365,7 +375,7 @@ class DecoderSpec extends AnyFlatSpec {
       dut.io.out.wbEn.expect(false.B)
       dut.io.out.predWbEn.expect(false.B)
 
-      dut.io.word.poke(BigInt("047fffffffffffff", 16).U(64.W))
+      dut.io.word.poke(BigInt("00ffffffffffffff", 16).U(64.W))
       dut.clock.step()
       dut.io.out.func.expect(FuncType.Bru)
       dut.io.out.isExit.expect(true.B)

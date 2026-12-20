@@ -7,9 +7,10 @@ mod test;
 use std::fmt::{Debug, Write as _};
 
 use crate::{
-    AccessWidth, AddressSpace, CachePolicy, Condition, Extension, FieldKind,
-    FieldSpec, FormatSpec, GPR_COUNT, GPR_ZERO, INSTRUCTIONS, PC_BITS,
-    PC_RESET, PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode, Type,
+    AccessWidth, AddressSpace, CachePolicy, Category, Condition, Extension,
+    FieldKind, FieldSpec, FormatSpec, GPR_COUNT, GPR_ZERO, INSTRUCTIONS,
+    Opcode, PC_BITS, PC_RESET, PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode,
+    Type,
 };
 
 const INSTR_WIDTH: u32 = u64::BITS;
@@ -48,7 +49,7 @@ pub fn render() -> Result<String, String> {
 
     write_constants(&mut out, gpr_addr_width, pred_addr_width);
     write_formats(&mut out, opcode_field, &formats);
-    write_opcodes(&mut out);
+    write_opcodes(&mut out, opcode_field);
     write_operand_types(
         &mut out,
         max_int_type,
@@ -173,7 +174,19 @@ fn common_opcode_field(
         }
     }
 
-    common.ok_or_else(|| "no opcode field found in ISA formats".to_owned())
+    let field = common
+        .ok_or_else(|| "no opcode field found in ISA formats".to_owned())?;
+    let expected_width = 1 + Opcode::GROUP_WIDTH + Opcode::MINOR_WIDTH;
+    if field.width() != expected_width {
+        return Err(format!(
+            "opcode field width {} does not match 1+{}+{} ({expected_width})",
+            field.width(),
+            Opcode::GROUP_WIDTH,
+            Opcode::MINOR_WIDTH
+        ));
+    }
+
+    Ok(field)
 }
 
 fn common_field_width(
@@ -260,7 +273,8 @@ fn validate_instruction_ids() -> Result<(), String> {
         if spec.id.is_empty() {
             return Err(format!(
                 "instruction `{}` (opcode {:#x}) has an empty id",
-                spec.name, spec.opcode
+                spec.name,
+                spec.opcode.code()
             ));
         }
 
@@ -336,14 +350,44 @@ fn write_formats(
     let _ = writeln!(out);
 }
 
-fn write_opcodes(out: &mut String) {
+fn write_opcodes(out: &mut String, opcode_field: &FieldSpec) {
+    let base = opcode_field.lsb;
+    let vector_bit = base + Opcode::VECTOR_BIT;
+    let group_start = base + Opcode::GROUP_LSB;
+    let group_end = group_start + Opcode::GROUP_WIDTH - 1;
+    let minor_start = base + Opcode::MINOR_LSB;
+    let minor_end = minor_start + Opcode::MINOR_WIDTH - 1;
+
     let _ = writeln!(
         out,
-        "/** Primary instruction opcodes generated from `isa`. */"
+        "/** Sub-fields of the 1+3+5 structured primary opcode generated from `isa`. */"
     );
-    let _ = writeln!(out, "object Opcode {{");
+    let _ = writeln!(out, "object OpcodeField {{");
+    let _ =
+        writeln!(out, "  val Vector = BitField({vector_bit}, {vector_bit})");
+    let _ = writeln!(out, "  val Group = BitField({group_end}, {group_start})");
+    let _ = writeln!(out, "  val Minor = BitField({minor_end}, {minor_start})");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(
+        out,
+        "/** Functional group encodings (`group[{group_end}:{group_start}]`) generated from `isa`. */"
+    );
+    let _ = writeln!(out, "object OpcodeGroup {{");
+    for category in Category::ALL.iter().copied() {
+        let _ = writeln!(out, "  val {category:?} = {}", category.code());
+    }
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(
+        out,
+        "/** Minor opcode encodings (`minor[{minor_end}:{minor_start}]`) within each group generated from `isa`. */"
+    );
+    let _ = writeln!(out, "object OpcodeMinor {{");
     for spec in INSTRUCTIONS.iter().copied() {
-        let _ = writeln!(out, "  val {} = 0x{:02x}", spec.id, spec.opcode);
+        let _ = writeln!(out, "  val {} = {}", spec.id, spec.opcode.minor());
     }
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);

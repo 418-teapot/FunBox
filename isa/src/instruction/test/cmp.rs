@@ -5,7 +5,7 @@ use crate::{Condition, PREDICATE_TRUE, Type, Value, decode};
 #[test]
 fn cmp_encodes_documented_words_and_accessors() -> TestResult {
     let rr_min = cmp(Type::U64, Condition::Oeq, 0, 1, 2)?;
-    assert_eq!(rr_min.word(), 0x0280_4001_0800_0000);
+    assert_eq!(rr_min.word(), 0x2000_4001_0800_0000);
     assert_eq!(rr_min.type_of("type"), Some(Type::U64));
     assert_eq!(rr_min.condition_of("cond"), Some(Condition::Oeq));
     assert_eq!(rr_min.value("cond"), Some(Value::Condition(Condition::Oeq)));
@@ -15,13 +15,13 @@ fn cmp_encodes_documented_words_and_accessors() -> TestResult {
     assert_eq!(decode(rr_min.word())?, rr_min);
 
     let rr_full = cmp(Type::F32, Condition::True, PREDICATE_TRUE, 63, 62)?;
-    assert_eq!(rr_full.word(), 0x02a3_c1ff_f800_0000);
+    assert_eq!(rr_full.word(), 0x2023_c1ff_f800_0000);
     assert_eq!(rr_full.condition_of("cond"), Some(Condition::True));
     assert_eq!(rr_full.predicate_of("pd"), Some(PREDICATE_TRUE));
     assert_eq!(decode(rr_full.word())?, rr_full);
 
     let ri = cmp_imm(Type::S32, Condition::Olt, 3, 5, 0xdead_beef)?;
-    assert_eq!(ri.word(), 0x030d_00c5_dead_beef);
+    assert_eq!(ri.word(), 0x208d_00c5_dead_beef);
     assert_eq!(ri.type_of("type"), Some(Type::S32));
     assert_eq!(ri.condition_of("cond"), Some(Condition::Olt));
     assert_eq!(ri.predicate_of("pd"), Some(3));

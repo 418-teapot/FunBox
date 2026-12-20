@@ -27,7 +27,15 @@ fn renders_all_specs_encodings_and_aligned_bitfield_boxes() {
     for spec in INSTRUCTIONS {
         assert!(md.contains(&spec.format.syntax.render_signature(spec.name)));
         assert!(md.contains(spec.summary));
-        assert!(md.contains(&format!("{:#04x}", spec.opcode)));
+        assert!(md.contains(&format!("{:#05x}", spec.opcode.code())));
+    }
+
+    for category in Category::ALL {
+        assert!(md.contains(&format!(
+            "| `{}` | `0b{:03b}` |",
+            category.code(),
+            category.code()
+        )));
     }
 
     let ordered_specs: Vec<_> = [
@@ -46,23 +54,29 @@ fn renders_all_specs_encodings_and_aligned_bitfield_boxes() {
     .collect();
 
     let boxes = extract_bitfield_boxes(&md);
-    assert_eq!(boxes.len(), ordered_specs.len());
+    assert_eq!(boxes.len(), 1 + ordered_specs.len());
 
-    for (boxed, spec) in boxes.iter().zip(ordered_specs.iter()) {
-        assert_eq!(boxed.len(), 5);
-        let width = boxed[0].len();
-        for line in boxed {
-            assert_eq!(line.len(), width, "misaligned box line: {line}");
-        }
-        let cells: Vec<&str> = boxed[3].split('|').map(str::trim).collect();
-        for field in spec.format.fields {
-            assert!(
-                cells.contains(&field.name),
-                "missing field {} in {:?}",
-                field.name,
-                cells
-            );
-        }
+    assert_aligned_box_contains(&boxes[0], &["V", "group", "minor"]);
+
+    for (boxed, spec) in boxes[1..].iter().zip(ordered_specs.iter()) {
+        let field_names: Vec<&str> =
+            spec.format.fields.iter().map(|f| f.name).collect();
+        assert_aligned_box_contains(boxed, &field_names);
+    }
+}
+
+fn assert_aligned_box_contains(boxed: &[String], expected_cells: &[&str]) {
+    assert_eq!(boxed.len(), 5);
+    let width = boxed[0].len();
+    for line in boxed {
+        assert_eq!(line.len(), width, "misaligned box line: {line}");
+    }
+    let cells: Vec<&str> = boxed[3].split('|').map(str::trim).collect();
+    for &expected in expected_cells {
+        assert!(
+            cells.contains(&expected),
+            "missing cell {expected} in {cells:?}"
+        );
     }
 }
 

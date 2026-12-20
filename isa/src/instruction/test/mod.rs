@@ -16,8 +16,8 @@ use crate::test_utils::{
 use crate::{
     AccessWidth, AddressSpace, CachePolicy, Category, Condition, Error,
     Extension, FieldKind, FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS,
-    Instruction, InstructionSpec, Operation, PREDICATE_COUNT, PREDICATE_TRUE,
-    RoundingMode, SlotSpec, SyntaxSpec, Type, Value, decode,
+    Instruction, InstructionSpec, Opcode, Operation, PREDICATE_COUNT,
+    PREDICATE_TRUE, RoundingMode, SlotSpec, SyntaxSpec, Type, Value, decode,
 };
 
 fn set_field(word: u64, field: &FieldSpec, value: u64) -> u64 {
@@ -98,10 +98,10 @@ fn words_match_the_documented_layout() -> TestResult {
     let immediate_form =
         add_imm(Type::U64, RoundingMode::None, false, 1, 2, 0xdead_beef)?;
 
-    // opcode 0x01 at bit 55, rd at 38, rs1 at 32, rs2 at 26.
-    assert_eq!(register_form.word(), 0x0080_0042_0c00_0000);
-    // opcode 0x02 at bit 55, rd at 38, rs1 at 32, imm at 0.
-    assert_eq!(immediate_form.word(), 0x0100_0042_dead_beef);
+    // opcode 0x020 at bit 55, rd at 38, rs1 at 32, rs2 at 26.
+    assert_eq!(register_form.word(), 0x1000_0042_0c00_0000);
+    // opcode 0x021 at bit 55, rd at 38, rs1 at 32, imm at 0.
+    assert_eq!(immediate_form.word(), 0x1080_0042_dead_beef);
 
     for instruction in [register_form, immediate_form] {
         assert_round_trip(&instruction)?;
@@ -110,9 +110,9 @@ fn words_match_the_documented_layout() -> TestResult {
     // The type field carries the code of the type: `f8e5m2` 13, the last
     // float 19, and `bool` 31, which only a five-bit field holds.
     let cases = [
-        (Type::F8e5m2, 0x00b4_8042_0c00_0000_u64),
-        (Type::F4e2m1fn, 0x00cc_8042_0c00_0000),
-        (Type::Bool, 0x00fc_8042_0c00_0000),
+        (Type::F8e5m2, 0x1034_8042_0c00_0000_u64),
+        (Type::F4e2m1fn, 0x104c_8042_0c00_0000),
+        (Type::Bool, 0x107c_8042_0c00_0000),
     ];
 
     for (kind, expected) in cases {
@@ -434,7 +434,7 @@ static NARROW_OP: InstructionSpec = InstructionSpec {
     category: Category::Arithmetic,
     operation: Operation::Add,
     format: &NARROW,
-    opcode: 0x7e,
+    opcode: Opcode::scalar(Category::Arithmetic, 0x1e),
 };
 
 #[test]
@@ -450,7 +450,7 @@ fn the_builder_refuses_values_too_wide_for_their_field() -> TestResult {
         .set("imm", Value::Immediate(0x0f))?
         .build()?;
 
-    assert_eq!(instruction.word(), 0x7e00_0000_0000_000f);
+    assert_eq!(instruction.word(), 0x3e00_0000_0000_000f);
     assert_eq!(instruction.immediate_of("imm"), Some(0x0f));
     assert_eq!(
         decode(instruction.word()).err(),
@@ -470,12 +470,12 @@ fn predicated(pd: Value, rs1: Value) -> Result<Instruction, crate::Error> {
 
 #[test]
 fn predicates_carry_the_documented_codes() -> TestResult {
-    // The predicate and the whole word: opcode 0x7d at bit 56, the predicate
+    // The predicate and the whole word: opcode 0x5d at bit 56, the predicate
     // at bit 53, r63 at bit 47.
     let cases = [
-        (0, 0x7d1f_8000_0000_0000_u64),
-        (6, 0x7ddf_8000_0000_0000),
-        (PREDICATE_TRUE, 0x7dff_8000_0000_0000),
+        (0, 0x5d1f_8000_0000_0000_u64),
+        (6, 0x5ddf_8000_0000_0000),
+        (PREDICATE_TRUE, 0x5dff_8000_0000_0000),
     ];
 
     for (predicate, word) in cases {

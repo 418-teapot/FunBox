@@ -5,8 +5,8 @@
 # RUN: cmp %t.bin %t.again.bin
 
 # CHECK-NOT: {{.}}
-# CHECK: 00 00 00 08 01 40 80 02 ef be ad de c5 00 0d 03
-# CHECK-NEXT: 00 00 00 f8 ff c1 a3 02 ff 00 00 00 80 01 32 03
+# CHECK: 00 00 00 08 01 40 00 20 ef be ad de c5 00 8d 20
+# CHECK-NEXT: 00 00 00 f8 ff c1 23 20 ff 00 00 00 80 01 b2 20
 # CHECK-NOT: {{.}}
 
 p0 = cmp.eq r1, r2 : u64

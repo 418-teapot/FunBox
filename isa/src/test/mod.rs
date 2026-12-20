@@ -1,8 +1,8 @@
 //! Fixtures and helpers the ISA tests share.
 
 use crate::{
-    Category, FieldKind, FieldSpec, FormatSpec, InstructionSpec, Operation,
-    SlotSpec, SyntaxSpec,
+    Category, FieldKind, FieldSpec, FormatSpec, InstructionSpec, Opcode,
+    Operation, SlotSpec, SyntaxSpec,
 };
 
 /// What a test returns.
@@ -76,5 +76,5 @@ pub static PREDICATED_OP: InstructionSpec = InstructionSpec {
     category: Category::Comparison,
     operation: Operation::Add,
     format: &PREDICATED,
-    opcode: 0x7d,
+    opcode: Opcode::scalar(Category::Comparison, 0x1d),
 };

@@ -34,62 +34,62 @@ fn documented_loads_round_trip() -> TestResult {
         (
             "@p0 r1 = load.ca global[r2+4] : s32",
             "@p0 r1 = load global[r2+4] : s32",
-            0x0198_0042_0100_0004_u64,
+            0x3018_0042_0100_0004_u64,
         ),
         (
             "r1 = load global[r2+4] : s32",
             "r1 = load global[r2+4] : s32",
-            0x0198_7042_0100_0004,
+            0x3018_7042_0100_0004,
         ),
         (
             "@pt r1 = load.ca global[r2+4] : s32",
             "r1 = load global[r2+4] : s32",
-            0x0198_7042_0100_0004,
+            0x3018_7042_0100_0004,
         ),
         (
             "@p0 r1 = load.cg global[r2+4] : s32",
             "@p0 r1 = load.cg global[r2+4] : s32",
-            0x0198_8042_0100_0004,
+            0x3018_8042_0100_0004,
         ),
         (
             "r2 = load.cv global[r1] : s64",
             "r2 = load.cv global[r1] : s64",
-            0x019e_7081_0100_0000,
+            0x301e_7081_0100_0000,
         ),
         (
             "@pt r63 = load.cv param[r62-1] : s64",
             "r63 = load.cv param[r62-1] : s64",
-            0x01de_7ffe_01ff_ffff,
+            0x305e_7ffe_01ff_ffff,
         ),
         (
             "@p0 r0 = load generic[r0] : u8",
             "@p0 r0 = load generic[r0] : u8",
-            0x0180_0000_0000_0000,
+            0x3000_0000_0000_0000,
         ),
         (
             "@p3 r5 = load.cg local[r6+16] : u16",
             "@p3 r5 = load.cg local[r6+16] : u16",
-            0x01b4_b146_0000_0010,
+            0x3034_b146_0000_0010,
         ),
         (
             "@p0 r7 = load.lu shared[r8+8388607] : u64",
             "@p0 r7 = load.lu shared[r8+8388607] : u64",
-            0x01ad_81c8_007f_ffff,
+            0x302d_81c8_007f_ffff,
         ),
         (
             "@p6 r9 = load.cs const[r10-8388608] : u8",
             "@p6 r9 = load.cs const[r10-8388608] : u8",
-            0x01c1_624a_0080_0000,
+            0x3041_624a_0080_0000,
         ),
         (
             "@!p0 r1 = load global[r2+4] : s32",
             "@!p0 r1 = load global[r2+4] : s32",
-            0x0198_0042_0300_0004,
+            0x3018_0042_0300_0004,
         ),
         (
             "@!pt r1 = load global[r2+4] : s32",
             "@!pt r1 = load global[r2+4] : s32",
-            0x0198_7042_0300_0004,
+            0x3018_7042_0300_0004,
         ),
     ];
 
@@ -114,17 +114,17 @@ fn load_allows_whitespace_inside_address_brackets() -> TestResult {
         (
             "@p0 r1 = load global[ r2 + 4 ] : s32",
             "@p0 r1 = load global[r2+4] : s32",
-            0x0198_0042_0100_0004_u64,
+            0x3018_0042_0100_0004_u64,
         ),
         (
             "r2 = load.cv global[ r1 ] : s64",
             "r2 = load.cv global[r1] : s64",
-            0x019e_7081_0100_0000,
+            0x301e_7081_0100_0000,
         ),
         (
             "@pt r63 = load.cv param[ r62 - 0x1 ] : s64",
             "r63 = load.cv param[r62-1] : s64",
-            0x01de_7ffe_01ff_ffff,
+            0x305e_7ffe_01ff_ffff,
         ),
     ];
 
@@ -162,7 +162,7 @@ fn load_types_encode_width_and_extension() -> TestResult {
     for (written, canonical, width_code, ext_code) in cases {
         let src = format!("@p0 r1 = load generic[r2] : {written}");
         let instruction = assembled(&src)?;
-        let word = 0x0180_0000_0000_0000
+        let word = 0x3000_0000_0000_0000
             | width_code << 50
             | 1 << 38
             | 2 << 32

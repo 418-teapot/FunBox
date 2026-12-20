@@ -2,7 +2,7 @@ use crate::instruction::format::fits;
 use crate::test::{TestResult, spec};
 use crate::{
     Category, ElementKind, FieldKind, FieldSpec, INSTRUCTIONS, InstructionSpec,
-    SlotSpec,
+    Opcode, SlotSpec,
 };
 
 const GPR_WIDTH: u32 = 6;
@@ -102,9 +102,9 @@ fn every_instruction_binds_one_opcode_and_stands_alone() -> TestResult {
         };
 
         assert!(
-            fits(spec.opcode, opcode.width()),
+            fits(spec.opcode.code(), opcode.width()),
             "the opcode {:#x} of {} needs more than {} bits",
-            spec.opcode,
+            spec.opcode.code(),
             spec.name,
             opcode.width()
         );
@@ -138,6 +138,92 @@ fn every_instruction_binds_one_opcode_and_stands_alone() -> TestResult {
             );
         }
     }
+
+    Ok(())
+}
+
+#[test]
+fn structured_opcodes_satisfy_group_and_parity_invariants() -> TestResult {
+    for (expected, category) in Category::ALL.iter().copied().enumerate() {
+        assert_eq!(usize::from(category.code()), expected);
+    }
+
+    for spec in INSTRUCTIONS.iter().copied() {
+        assert!(
+            !spec.opcode.is_vector(),
+            "{} must be a scalar instruction",
+            spec.id
+        );
+        assert_ne!(
+            spec.opcode.code(),
+            Opcode::RESERVED_ZERO,
+            "{} uses reserved zero opcode",
+            spec.id
+        );
+        assert_ne!(
+            spec.opcode.code(),
+            Opcode::RESERVED_MAX,
+            "{} uses reserved max opcode",
+            spec.id
+        );
+        assert_eq!(
+            spec.opcode.group(),
+            spec.category,
+            "{} opcode group {:?} disagrees with category {:?}",
+            spec.id,
+            spec.opcode.group(),
+            spec.category
+        );
+        assert!(
+            u32::from(spec.opcode.minor()) < (1 << Opcode::MINOR_WIDTH),
+            "{} minor {:#x} exceeds {} bits",
+            spec.id,
+            spec.opcode.minor(),
+            Opcode::MINOR_WIDTH
+        );
+    }
+
+    for (index, spec) in INSTRUCTIONS.iter().copied().enumerate() {
+        for other in INSTRUCTIONS[index + 1..].iter().copied() {
+            if spec.name != other.name {
+                continue;
+            }
+            let (rr, ri) = if spec.field("rs2").is_some()
+                && other.field("imm").is_some()
+            {
+                (spec, other)
+            } else if other.field("rs2").is_some()
+                && spec.field("imm").is_some()
+            {
+                (other, spec)
+            } else {
+                return Err(format!(
+                    "same-named instructions {:?} must be an RR/RI pair",
+                    spec.name
+                )
+                .into());
+            };
+            assert_eq!(
+                rr.opcode.minor() & 1,
+                0,
+                "{} RR minor must have bit 0 clear",
+                rr.id
+            );
+            assert_eq!(
+                ri.opcode.minor(),
+                rr.opcode.minor() | 1,
+                "{} RI minor must equal RR minor | 1",
+                ri.id
+            );
+        }
+    }
+
+    assert_eq!(Opcode::try_scalar(Category::Control, 0), None);
+    assert_eq!(Opcode::try_scalar(Category::Control, 0x20), None);
+    assert_eq!(
+        Opcode::try_scalar(Category::Arithmetic, 1).map(Opcode::code),
+        Some(0x021)
+    );
 
     Ok(())
 }
@@ -221,19 +307,19 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
 
     assert_eq!(
         (register_add.mask(), register_add.pattern()),
-        (0xff80_0000_0000_0000, 0x0080_0000_0000_0000)
+        (0xff80_0000_0000_0000, 0x1000_0000_0000_0000)
     );
     assert_eq!(
         (immediate_add.mask(), immediate_add.pattern()),
-        (0xff80_0000_0000_0000, 0x0100_0000_0000_0000)
+        (0xff80_0000_0000_0000, 0x1080_0000_0000_0000)
     );
     assert_eq!(
         (load.mask(), load.pattern()),
-        (0xff80_0000_0000_0000, 0x0180_0000_0000_0000)
+        (0xff80_0000_0000_0000, 0x3000_0000_0000_0000)
     );
     assert_eq!(
         (store.mask(), store.pattern()),
-        (0xff80_0000_0000_0000, 0x0200_0000_0000_0000)
+        (0xff80_0000_0000_0000, 0x3080_0000_0000_0000)
     );
 
     Ok(())
@@ -266,11 +352,11 @@ fn control_instructions_match_the_documented_layout() -> TestResult {
     );
     assert_eq!(
         (br.mask(), br.pattern()),
-        (0xff80_0000_0000_0000, 0x0380_0000_0000_0000)
+        (0xff80_0000_0000_0000, 0x0100_0000_0000_0000)
     );
     assert_eq!(
         (exit.mask(), exit.pattern()),
-        (0xff80_0000_0000_0000, 0x0400_0000_0000_0000)
+        (0xff80_0000_0000_0000, 0x0080_0000_0000_0000)
     );
 
     Ok(())
@@ -316,11 +402,11 @@ fn cmp_instructions_match_the_documented_layout() -> TestResult {
     );
     assert_eq!(
         (register_cmp.mask(), register_cmp.pattern()),
-        (0xff80_0000_0000_0000, 0x0280_0000_0000_0000)
+        (0xff80_0000_0000_0000, 0x2000_0000_0000_0000)
     );
     assert_eq!(
         (immediate_cmp.mask(), immediate_cmp.pattern()),
-        (0xff80_0000_0000_0000, 0x0300_0000_0000_0000)
+        (0xff80_0000_0000_0000, 0x2080_0000_0000_0000)
     );
 
     Ok(())

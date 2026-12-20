@@ -6,15 +6,15 @@ use crate::{SourceErrorKind as Kind, assemble, disassemble, text};
 #[test]
 fn documented_cmps_round_trip() -> TestResult {
     let cases = [
-        ("p0 = cmp.eq r1, r2 : u64", 0x0280_4001_0800_0000_u64),
+        ("p0 = cmp.eq r1, r2 : u64", 0x2000_4001_0800_0000_u64),
         (
             "p3 = cmp.lt r5, 0xdeadbeef : s32",
-            0x030d_00c5_dead_beef_u64,
+            0x208d_00c5_dead_beef_u64,
         ),
-        ("pt = cmp.true r63, r62 : f32", 0x02a3_c1ff_f800_0000_u64),
+        ("pt = cmp.true r63, r62 : f32", 0x2023_c1ff_f800_0000_u64),
         (
             "p6 = cmp.uno r0, 0x000000ff : f8e8m0fnu",
-            0x0332_0180_0000_00ff_u64,
+            0x20b2_0180_0000_00ff_u64,
         ),
     ];
 

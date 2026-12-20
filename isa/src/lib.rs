@@ -28,7 +28,7 @@ pub use self::instruction::format::{
     ModifierSpec, SlotSpec, SyntaxSpec,
 };
 pub use self::instruction::spec::{
-    Category, INSTRUCTIONS, InstructionSpec, Operation, find,
+    Category, INSTRUCTIONS, InstructionSpec, Opcode, Operation, find,
 };
 pub use self::instruction::{
     Guard, Instruction, MemoryAddr, RegOrImm, SemanticInst, WordBuilder, decode,

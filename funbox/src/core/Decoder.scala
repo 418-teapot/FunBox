@@ -1,8 +1,6 @@
 package funbox.core
 
 import chisel3._
-import chisel3.util._
-import chisel3.util.experimental.decode._
 import funbox.core.fpu._
 import funbox.isa._
 
@@ -51,15 +49,17 @@ class DecoderIO extends Bundle {
   val out = Output(new DecodedInst)
 }
 
-/** Table-driven decoder over `Cat(Opcode, Type)`; masks `wbEn` for `r0` and
-  * `predWbEn` for `pt`.
+/** Structured `1 + 3 + 5` decoder over `V`, `Group`, and `Minor`; masks `wbEn`
+  * for `r0` and `predWbEn` for `pt`.
   */
 class Decoder extends Module {
-  // Assumes integer types in 0..7 (`b00???`), rounding modes in 1..5,
-  // integer comparison conditions in 1..6, and shared cross-format fields.
   require(OperandType.U64 == 0 && OperandType.S8 == 7)
   require(RoundingMode.Rne == 1 && RoundingMode.Rmm == 5)
   require(Condition.Oeq == 1 && Condition.One == 6)
+  require(OpcodeMinor.Add == 0 && OpcodeMinor.Addi == 1)
+  require(OpcodeMinor.Cmp == 0 && OpcodeMinor.Cmpi == 1)
+  require(OpcodeMinor.Load == 0 && OpcodeMinor.Store == 1)
+  require(OpcodeMinor.Exit == 1 && OpcodeMinor.Br == 2)
   require(Format.RR.Type == Format.RI.Type)
   require(Format.RR.Rounding == Format.RI.Rounding)
   require(Format.RR.Sat == Format.RI.Sat)
@@ -89,254 +89,79 @@ class Decoder extends Module {
 
   val io = IO(new DecoderIO)
 
-  private case class InstPattern(
-      opcode: Int,
-      typePat: BitPat,
-      func: FuncType.Type,
-      fpOp: FpOp.Type = FpOp.Add,
-      useImm: Option[Boolean],
-      isStore: Option[Boolean],
-      wbEn: Boolean,
-      isCmp: Boolean = false,
-      predWbEn: Boolean = false,
-      isExit: Boolean = false
-  ) extends DecodePattern {
-    override def bitPat: BitPat =
-      BitPat(opcode.U(Format.Opcode.width.W)) ## typePat
-  }
-
-  private object FuncTypeField extends DecodeField[InstPattern, UInt] {
-    override def name: String = "func"
-    override def chiselType: UInt = UInt(FuncType.getWidth.W)
-    override def default: BitPat =
-      BitPat(FuncType.None.litValue.U(FuncType.getWidth.W))
-    override def genTable(p: InstPattern): BitPat =
-      BitPat(p.func.litValue.U(FuncType.getWidth.W))
-  }
-
-  private object FpOpField extends DecodeField[InstPattern, UInt] {
-    override def name: String = "fpOp"
-    override def chiselType: UInt = UInt(FpOp.getWidth.W)
-    override def default: BitPat =
-      BitPat(FpOp.Add.litValue.U(FpOp.getWidth.W))
-    override def genTable(p: InstPattern): BitPat =
-      BitPat(p.fpOp.litValue.U(FpOp.getWidth.W))
-  }
-
-  private object UseImmField extends BoolDecodeField[InstPattern] {
-    override def name: String = "useImm"
-    override def default: BitPat = dc
-    override def genTable(p: InstPattern): BitPat = p.useImm match {
-      case Some(true)  => y
-      case Some(false) => n
-      case None        => dc
-    }
-  }
-
-  private object IsStoreField extends BoolDecodeField[InstPattern] {
-    override def name: String = "isStore"
-    override def default: BitPat = dc
-    override def genTable(p: InstPattern): BitPat = p.isStore match {
-      case Some(true)  => y
-      case Some(false) => n
-      case None        => dc
-    }
-  }
-
-  private object WbEnField extends BoolDecodeField[InstPattern] {
-    override def name: String = "wbEn"
-    override def default: BitPat = n
-    override def genTable(p: InstPattern): BitPat = if (p.wbEn) y else n
-  }
-
-  private object IsCmpField extends BoolDecodeField[InstPattern] {
-    override def name: String = "isCmp"
-    override def default: BitPat = n
-    override def genTable(p: InstPattern): BitPat = if (p.isCmp) y else n
-  }
-
-  private object PredWbEnField extends BoolDecodeField[InstPattern] {
-    override def name: String = "predWbEn"
-    override def default: BitPat = n
-    override def genTable(p: InstPattern): BitPat = if (p.predWbEn) y else n
-  }
-
-  private object IsExitField extends BoolDecodeField[InstPattern] {
-    override def name: String = "isExit"
-    override def default: BitPat = n
-    override def genTable(p: InstPattern): BitPat = if (p.isExit) y else n
-  }
-
-  private val intTypePat = BitPat("b00???")
-  private val anyTypePat = BitPat("b?????")
-  private val fpPatterns = FpFormatTable.specs.flatMap { spec =>
-    val fpTypePat = BitPat(spec.opType.U(Format.RR.Type.width.W))
-    Seq(
-      InstPattern(
-        Opcode.Add,
-        fpTypePat,
-        FuncType.Fpu,
-        useImm = Some(false),
-        isStore = None,
-        wbEn = true
-      ),
-      InstPattern(
-        Opcode.Addi,
-        fpTypePat,
-        FuncType.Fpu,
-        useImm = Some(true),
-        isStore = None,
-        wbEn = true
-      ),
-      InstPattern(
-        Opcode.Cmp,
-        fpTypePat,
-        FuncType.Fpu,
-        fpOp = FpOp.Cmp,
-        useImm = Some(false),
-        isStore = None,
-        wbEn = false,
-        isCmp = true,
-        predWbEn = true
-      ),
-      InstPattern(
-        Opcode.Cmpi,
-        fpTypePat,
-        FuncType.Fpu,
-        fpOp = FpOp.Cmp,
-        useImm = Some(true),
-        isStore = None,
-        wbEn = false,
-        isCmp = true,
-        predWbEn = true
-      )
-    )
-  }
-  private val patterns = Seq(
-    InstPattern(
-      Opcode.Add,
-      intTypePat,
-      FuncType.Alu,
-      useImm = Some(false),
-      isStore = None,
-      wbEn = true
-    ),
-    InstPattern(
-      Opcode.Addi,
-      intTypePat,
-      FuncType.Alu,
-      useImm = Some(true),
-      isStore = None,
-      wbEn = true
-    ),
-    InstPattern(
-      Opcode.Cmp,
-      intTypePat,
-      FuncType.Alu,
-      useImm = Some(false),
-      isStore = None,
-      wbEn = false,
-      isCmp = true,
-      predWbEn = true
-    ),
-    InstPattern(
-      Opcode.Cmpi,
-      intTypePat,
-      FuncType.Alu,
-      useImm = Some(true),
-      isStore = None,
-      wbEn = false,
-      isCmp = true,
-      predWbEn = true
-    ),
-    InstPattern(
-      Opcode.Load,
-      anyTypePat,
-      FuncType.Lsu,
-      useImm = None,
-      isStore = Some(false),
-      wbEn = true
-    ),
-    InstPattern(
-      Opcode.Store,
-      anyTypePat,
-      FuncType.Lsu,
-      useImm = None,
-      isStore = Some(true),
-      wbEn = false
-    ),
-    InstPattern(
-      Opcode.Br,
-      anyTypePat,
-      FuncType.Bru,
-      useImm = None,
-      isStore = None,
-      wbEn = false
-    ),
-    InstPattern(
-      Opcode.Exit,
-      anyTypePat,
-      FuncType.Bru,
-      useImm = None,
-      isStore = None,
-      wbEn = false,
-      isExit = true
-    )
-  ) ++ fpPatterns
-
-  private val table = new DecodeTable(
-    patterns,
-    Seq(
-      FuncTypeField,
-      FpOpField,
-      UseImmField,
-      IsStoreField,
-      WbEnField,
-      IsCmpField,
-      PredWbEnField,
-      IsExitField
-    )
-  )
-
   private val w = io.word
-  private val key = Cat(Format.Opcode(w), Format.RR.Type(w))
-  private val ctrl = table.decode(key)
+  private val isScalar = !OpcodeField.Vector.bit(w)
+  private val group = OpcodeField.Group(w)
+  private val minor = OpcodeField.Minor(w)
 
-  private val rawFunc = FuncType.safe(ctrl(FuncTypeField))._1
-  private val rawIsCmp = ctrl(IsCmpField)
+  private val opType = Format.RR.Type(w)
+  private val isInt = OperandType.isInt(opType)
+  private val fpFmtOH = FpFormatTable.encodeFmtOH(opType)
+  private val isFp = fpFmtOH.orR
+
   private val rawRounding = Format.RR.Rounding(w)
   private val validRounding =
     rawRounding >= RoundingMode.Rne.U && rawRounding <= RoundingMode.Rmm.U
-  private val fpInvalid =
-    (rawFunc === FuncType.Fpu) && !rawIsCmp && !validRounding
+
   private val rawCond = Format.CmpRR.Cond(w)
-  private val rawPd = Format.CmpRR.Pd(w)
   private val validIntCond =
     rawCond >= Condition.Oeq.U && rawCond <= Condition.One.U
-  private val cmpInvalid =
-    (rawFunc === FuncType.Alu) && rawIsCmp && !validIntCond
-  private val instInvalid = fpInvalid || cmpInvalid
 
-  io.out.func := Mux(instInvalid, FuncType.None, rawFunc)
-  io.out.fpOp := FpOp.safe(ctrl(FpOpField))._1
-  io.out.fpFmtOH := FpFormatTable.encodeFmtOH(Format.RR.Type(w))
-  io.out.opType := Format.RR.Type(w)
+  private val rawPd = Format.CmpRR.Pd(w)
+  private val rawRd = Format.RR.Rd(w)
+
+  private val isControl = isScalar && (group === OpcodeGroup.Control.U)
+  private val isExit = isControl && (minor === OpcodeMinor.Exit.U)
+  private val isBr = isControl && (minor === OpcodeMinor.Br.U)
+
+  private val isArith = isScalar && (group === OpcodeGroup.Arithmetic.U)
+  private val isAdd =
+    isArith && (minor === OpcodeMinor.Add.U || minor === OpcodeMinor.Addi.U)
+  private val isValidArithInt = isAdd && isInt
+  private val isValidArithFp = isAdd && isFp && validRounding
+
+  private val isCmpGroup = isScalar && (group === OpcodeGroup.Comparison.U)
+  private val isCmpInst =
+    isCmpGroup && (minor === OpcodeMinor.Cmp.U || minor === OpcodeMinor.Cmpi.U)
+  private val isValidCmpInt = isCmpInst && isInt && validIntCond
+  private val isValidCmpFp = isCmpInst && isFp
+
+  private val isMemGroup = isScalar && (group === OpcodeGroup.Memory.U)
+  private val isLoad = isMemGroup && (minor === OpcodeMinor.Load.U)
+  private val isStore = isMemGroup && (minor === OpcodeMinor.Store.U)
+
+  private val func = WireDefault(FuncType.None)
+  when(isExit || isBr) {
+    func := FuncType.Bru
+  }.elsewhen(isValidArithInt || isValidCmpInt) {
+    func := FuncType.Alu
+  }.elsewhen(isValidArithFp || isValidCmpFp) {
+    func := FuncType.Fpu
+  }.elsewhen(isLoad || isStore) {
+    func := FuncType.Lsu
+  }
+
+  io.out.func := func
+  io.out.fpOp := Mux(isValidCmpFp, FpOp.Cmp, FpOp.Add)
+  io.out.fpFmtOH := fpFmtOH
+  io.out.opType := opType
   io.out.rounding := rawRounding
   io.out.sat := Format.RR.Sat.bit(w)
-  io.out.isCmp := rawIsCmp && !instInvalid
+  io.out.isCmp := isValidCmpInt || isValidCmpFp
   io.out.cond := rawCond
   io.out.pd := rawPd
-  io.out.useImm := ctrl(UseImmField)
+  io.out.useImm := (isAdd || isCmpInst) && minor(0)
   io.out.imm := Format.RI.Imm(w)
   io.out.rs1 := Format.RR.Rs1(w)
   io.out.rs2 := Format.RR.Rs2(w)
-  io.out.rd := Format.RR.Rd(w)
-  io.out.wbEn := ctrl(WbEnField) && !instInvalid && (Format.RR.Rd(w) =/= 0.U)
+  io.out.rd := rawRd
+  io.out.wbEn :=
+    (isValidArithInt || isValidArithFp || isLoad) && (rawRd =/= 0.U)
   io.out.predWbEn :=
-    ctrl(PredWbEnField) && !instInvalid && (rawPd =/= IsaConstants.PredTrue.U)
+    (isValidCmpInt || isValidCmpFp) && (rawPd =/= IsaConstants.PredTrue.U)
   io.out.predInv := Format.Load.PredInv.bit(w)
-  io.out.isExit := ctrl(IsExitField) && !instInvalid
-  io.out.mem.isStore := ctrl(IsStoreField)
+  io.out.isExit := isExit
+  io.out.mem.isStore := isStore
   io.out.mem.space := Format.Load.Space(w)
   io.out.mem.accessWidth := Format.Load.Width(w)
   io.out.mem.cache := Format.Load.Cache(w)

@@ -1,6 +1,6 @@
 use isa::{
     Category, ElementKind, ElementSpec, FieldKind, FieldSpec, FormatSpec,
-    InstructionSpec, Operation, SlotSpec, SyntaxSpec,
+    INSTRUCTIONS, InstructionSpec, Operation, SlotSpec, SyntaxSpec,
 };
 
 use super::TestResult;
@@ -82,7 +82,7 @@ static RMW_SPEC: InstructionSpec = InstructionSpec {
     category: Category::Memory,
     operation: Operation::Load,
     format: &RMW_FORMAT,
-    opcode: 0x7f,
+    opcode: INSTRUCTIONS[0].opcode,
 };
 
 #[test]

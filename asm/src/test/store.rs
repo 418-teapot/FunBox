@@ -23,52 +23,52 @@ fn documented_stores_round_trip() -> TestResult {
         (
             "@p0 global[r2+4] = store.wb r1 : u32",
             "@p0 global[r2+4] = store r1 : u32",
-            0x021a_8002_0400_0004_u64,
+            0x309a_8002_0400_0004_u64,
         ),
         (
             "global[r2+4] = store r1 : u32",
             "global[r2+4] = store r1 : u32",
-            0x021a_f002_0400_0004,
+            0x309a_f002_0400_0004,
         ),
         (
             "@pt global[r2+4] = store.wb r1 : s32",
             "global[r2+4] = store r1 : u32",
-            0x021a_f002_0400_0004,
+            0x309a_f002_0400_0004,
         ),
         (
             "@p0 global[r2+4] = store.cg r1 : u32",
             "@p0 global[r2+4] = store.cg r1 : u32",
-            0x0218_8002_0400_0004,
+            0x3098_8002_0400_0004,
         ),
         (
             "global[r1] = store.wt r2 : u64",
             "global[r1] = store.wt r2 : u64",
-            0x021f_7001_0800_0000,
+            0x309f_7001_0800_0000,
         ),
         (
             "@pt local[r62-1] = store.wt r63 : s64",
             "local[r62-1] = store.wt r63 : u64",
-            0x023f_703e_fcff_ffff,
+            0x30bf_703e_fcff_ffff,
         ),
         (
             "@p0 generic[r0] = store r0 : u8",
             "@p0 generic[r0] = store r0 : u8",
-            0x0202_8000_0000_0000,
+            0x3082_8000_0000_0000,
         ),
         (
             "@p6 shared[r8+8388607] = store.cs r7 : u16",
             "@p6 shared[r8+8388607] = store.cs r7 : u16",
-            0x0225_6008_1c7f_ffff,
+            0x30a5_6008_1c7f_ffff,
         ),
         (
             "@!p6 global[r2+4] = store r1 : u32",
             "@!p6 global[r2+4] = store r1 : u32",
-            0x021a_e002_0600_0004,
+            0x309a_e002_0600_0004,
         ),
         (
             "@!pt global[r2+4] = store r1 : u32",
             "@!pt global[r2+4] = store r1 : u32",
-            0x021a_f002_0600_0004,
+            0x309a_f002_0600_0004,
         ),
     ];
 
@@ -90,7 +90,7 @@ fn documented_stores_round_trip() -> TestResult {
 #[test]
 fn store_allows_whitespace_inside_lhs_address_brackets() -> TestResult {
     let inst = assembled("@p0 global[ r2 + 4 ] = store r1 : u32")?;
-    assert_eq!(inst.word(), 0x021a_8002_0400_0004_u64);
+    assert_eq!(inst.word(), 0x309a_8002_0400_0004_u64);
     assert_eq!(text(&inst), "@p0 global[r2+4] = store r1 : u32");
     Ok(())
 }
@@ -120,7 +120,7 @@ fn store_types_encode_width_and_normalize_to_unsigned() -> TestResult {
     for (written, canonical, width_code) in cases {
         let src = format!("@p0 generic[r2] = store r1 : {written}");
         let instruction = assembled(&src)?;
-        let word = 0x0202_8000_0000_0000 | width_code << 50 | 2 << 32 | 1 << 26;
+        let word = 0x3082_8000_0000_0000 | width_code << 50 | 2 << 32 | 1 << 26;
 
         assert_eq!(instruction.word(), word, "{src:?}");
         assert_eq!(

@@ -29,15 +29,24 @@ fn renders_all_isa_objects_and_fields() -> Result<(), String> {
         "val Pred = BitField(46, 44)",
         "val Offset = BitField(23, 0)",
         "object Exit {",
-        "object Opcode {",
-        "val Add = 0x01",
-        "val Addi = 0x02",
-        "val Load = 0x03",
-        "val Store = 0x04",
-        "val Cmp = 0x05",
-        "val Cmpi = 0x06",
-        "val Br = 0x07",
-        "val Exit = 0x08",
+        "object OpcodeField {",
+        "val Vector = BitField(63, 63)",
+        "val Group = BitField(62, 60)",
+        "val Minor = BitField(59, 55)",
+        "object OpcodeGroup {",
+        "val Control = 0",
+        "val Arithmetic = 1",
+        "val Comparison = 2",
+        "val Memory = 3",
+        "object OpcodeMinor {",
+        "val Add = 0",
+        "val Addi = 1",
+        "val Load = 0",
+        "val Store = 1",
+        "val Cmp = 0",
+        "val Cmpi = 1",
+        "val Br = 2",
+        "val Exit = 1",
         "object OperandType {",
         "val U64 = 0",
         "val S8 = 7",
@@ -65,6 +74,10 @@ fn renders_all_isa_objects_and_fields() -> Result<(), String> {
         );
     }
 
+    assert!(
+        !scala.contains("object Opcode {"),
+        "flat 9-bit Opcode object must not be generated"
+    );
     assert!(
         !scala.contains("Reserved"),
         "reserved fields must be omitted from generated Format objects"

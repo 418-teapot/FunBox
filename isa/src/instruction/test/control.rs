@@ -5,21 +5,21 @@ use crate::{Error, Instruction, PREDICATE_TRUE, Value, decode};
 #[test]
 fn br_encodes_documented_word_and_accessors() -> TestResult {
     let forward = br(PREDICATE_TRUE, false, 4)?;
-    assert_eq!(forward.word(), 0x0380_7000_0000_0004);
+    assert_eq!(forward.word(), 0x0100_7000_0000_0004);
     assert_eq!(forward.predicate_of("pred"), Some(PREDICATE_TRUE));
     assert_eq!(forward.flag_of("pred_inv"), Some(false));
     assert_eq!(forward.offset_of("offset"), Some(4));
     assert_eq!(decode(forward.word())?, forward);
 
     let negated = br(3, true, -2)?;
-    assert_eq!(negated.word(), 0x0380_3000_02ff_fffe);
+    assert_eq!(negated.word(), 0x0100_3000_02ff_fffe);
     assert_eq!(negated.predicate_of("pred"), Some(3));
     assert_eq!(negated.flag_of("pred_inv"), Some(true));
     assert_eq!(negated.offset_of("offset"), Some(-2));
     assert_eq!(decode(negated.word())?, negated);
 
     let negated_pt = br(PREDICATE_TRUE, true, 0)?;
-    assert_eq!(negated_pt.word(), 0x0380_7000_0200_0000);
+    assert_eq!(negated_pt.word(), 0x0100_7000_0200_0000);
     assert_eq!(negated_pt.predicate_of("pred"), Some(PREDICATE_TRUE));
     assert_eq!(negated_pt.flag_of("pred_inv"), Some(true));
     assert_eq!(negated_pt.offset_of("offset"), Some(0));
@@ -57,11 +57,11 @@ fn br_offset_enforces_signed_24bit_bounds() -> TestResult {
 #[test]
 fn exit_encodes_documented_word_and_decodes_with_reserved_bits() -> TestResult {
     let inst = exit()?;
-    assert_eq!(inst.word(), 0x0400_0000_0000_0000);
+    assert_eq!(inst.word(), 0x0080_0000_0000_0000);
     assert_eq!(decode(inst.word())?, inst);
 
     let exit_spec = spec("exit")?;
-    let with_reserved = 0x047f_ffff_ffff_ffff;
+    let with_reserved = 0x00ff_ffff_ffff_ffff;
     let decoded = decode(with_reserved)?;
     assert_eq!(decoded.spec().id, "Exit");
     assert_eq!(Instruction::new(exit_spec, with_reserved)?, decoded);

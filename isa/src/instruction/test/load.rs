@@ -33,7 +33,7 @@ const ZERO: LoadFields = LoadFields {
 fn load_encodes_documented_word_and_accessors() -> TestResult {
     let built = load(FULL)?;
 
-    assert_eq!(built.word(), 0x01de_7ffe_01ff_ffff);
+    assert_eq!(built.word(), 0x305e_7ffe_01ff_ffff);
     assert_eq!(built.space_of("space"), Some(AddressSpace::Param));
     assert_eq!(built.width_of("width"), Some(AccessWidth::W64));
     assert_eq!(built.cache_of("cache"), Some(CachePolicy::Cv));
@@ -59,11 +59,11 @@ fn load_encodes_documented_word_and_accessors() -> TestResult {
 fn offset_field_encodes_signed_24bit_bounds() -> TestResult {
     let spec = spec("load")?;
     let cases = [
-        (-8_388_608, 0x0180_0000_0080_0000_u64),
-        (-1, 0x0180_0000_00ff_ffff),
-        (0, 0x0180_0000_0000_0000),
-        (1, 0x0180_0000_0000_0001),
-        (8_388_607, 0x0180_0000_007f_ffff),
+        (-8_388_608, 0x3000_0000_0080_0000_u64),
+        (-1, 0x3000_0000_00ff_ffff),
+        (0, 0x3000_0000_0000_0000),
+        (1, 0x3000_0000_0000_0001),
+        (8_388_607, 0x3000_0000_007f_ffff),
     ];
 
     for (offset, word) in cases {
