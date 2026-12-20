@@ -16,9 +16,9 @@ class BruIO extends Bundle {
   val halted = Output(Bool())
 }
 
-/** Purely combinational next-PC and halt unit sharing one 61-bit adder for
-  * sequential (`pc + 8`) and PC-relative branch (`pc + (sext(offset) << 3)`)
-  * targets.
+/** Purely combinational next-PC and halt unit computing sequential (`pc + 8`)
+  * and PC-relative branch (`pc + (sext(offset) << 3)`) targets in parallel so
+  * late predicate resolution only drives the final select.
   */
 class Bru extends Module {
   require(
@@ -38,11 +38,15 @@ class Bru extends Module {
     Fill(wordWidth - offsetBits, io.offset(offsetBits - 1)),
     io.offset
   )
-  private val stepWords = Mux(takeBranch, sextInstrOffset, 1.U(wordWidth.W))
-  private val nextWordPc =
-    io.pc(IsaConstants.PcWidth - 1, instrShift) + stepWords
-  private val computedPc = Cat(nextWordPc, io.pc(instrShift - 1, 0))
+  private val wordPc = io.pc(IsaConstants.PcWidth - 1, instrShift)
+  private val seqWordPc = wordPc + 1.U
+  private val brWordPc = wordPc + sextInstrOffset
+  private val nextWordPc = Mux(
+    io.isExit,
+    wordPc,
+    Mux(takeBranch, brWordPc, seqWordPc)
+  )
 
-  io.nextPc := Mux(io.isExit, io.pc, computedPc)
+  io.nextPc := Cat(nextWordPc, io.pc(instrShift - 1, 0))
   io.halted := io.isExit
 }

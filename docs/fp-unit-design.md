@@ -26,7 +26,7 @@
 `Fpu` 当前支持两类浮点操作（`FpOp`）：
 
 - **浮点加法（`FpOp.Add`）**：对应寄存器加法（`ADD`）与立即数加法（`ADDI`），由 4 级流水线乘加核心执行 `A * (+1.0) + C`。
-- **浮点比较（`FpOp.Cmp`）**：对应寄存器比较（`CMP`）与立即数比较（`CMPI`），复用双路 `FpUnpack` 输出并经组合模块 `FpCmp` 单周期完成比较，旁路 `FpFma` 流水线。
+- **浮点比较（`FpOp.Cmp`）**：对应寄存器比较（`CMP`）与立即数比较（`CMPI`），直接对掩码后的原始幅值位串执行无符号保序比较，并行复用 `FpUnpack` 的 `sign`/`isZero`/`isNaN` 标志，单周期旁路 `FpFma` 流水线。
 
 ### 支持格式
 
@@ -82,7 +82,7 @@
 | `req.bits.rs2Data` | 输入 | 64 | 第二源操作数（立即数指令已在核心侧完成零扩展） |
 | `resp.valid` | 输出 | 1 | 响应有效信号，在 `FpOp.Add` 请求握手后第 3 个时钟周期拉高 |
 | `resp.bits` | 输出 | 64 | 高位零扩展的 64 位浮点加法结果 |
-| `cmpResult` | 输出 | 1 | 组合比较结果，直接由 `unpackA`、`unpackC` 与 `req.bits.cond` 驱动 |
+| `cmpResult` | 输出 | 1 | 组合比较结果，由原始幅值比较与 `unpackA`/`unpackC` 的 `sign`/`isZero`/`isNaN` 并行驱动 |
 
 `Fpu` 包含面向 `FpOp.Add` 的 4 级流水线（3 级内部寄存器 `s1Reg`、`s2Reg`、`s3Reg`，满吞吐量为每周期 1 笔请求）与面向 `FpOp.Cmp` 的纯组合比较旁路。`fma.io.valid` 仅在 `io.req.fire && (io.req.bits.fpOp === FpOp.Add)` 时拉高，因此浮点比较不触发 `FpFma` 流水线。
 
@@ -91,11 +91,12 @@
 ```mermaid
 flowchart LR
   IN["req (rs1Data, rs2Data, fmtOH)"] --> UP["FpUnpack x2"]
-  UP --> CMP["组合旁路: FpCmp"]
+  IN --> CMP["组合旁路: FpCmp (原始幅值 || sign/zero/NaN)"]
+  UP --> CMP
   CMP --> CMPOUT["cmpResult (1-bit)"]
-  UP --> S1["第一流水线级: FpFmaAlign (+1.0, 细移位 + cSticky)"]
+  UP --> S1["第一流水线级: FpFmaAlign (+1.0, 完整对齐移位 + cSticky)"]
   S1 --> R1["s1Reg"]
-  R1 --> S2["第二流水线级: FpFmaAddLza (粗移位 + 加减 || LZA)"]
+  R1 --> S2["第二流水线级: FpFmaAddLza (77-bit 加减 || LZA)"]
   S2 --> R2["s2Reg"]
   R2 --> S3["第三流水线级: FpFmaNorm (左移 + 舍入标志)"]
   S3 --> R3["s3Reg"]
@@ -125,15 +126,14 @@ flowchart LR
 2. **常量乘数**：`Fpu` 按 `fmtOH` 查表生成偏置值 `bias8`，构造常量 `+1.0`（`rawExp = bias8`、`expZero = false`、`sig = 1 << 23`）作为 `FpFma` 的乘数 `b`。
 3. **特殊值仲裁**：`FpFmaAlign` 计算乘积符号与零标志，仲裁 `resIsNaN`、`resIsInf`、`infSign`、`bothZero` 与 `zeroSign`。
 4. **乘法与偏置指数压缩**：模块计算 24×24 乘积 `prod48`，并使用 3:2 与 4:2 CSA 并行压缩乘积顶指数 `pTopRaw` 与指数差 `rawDiff`。模块将 `a.expZero`、`b.expZero` 与 `!c.expZero` 注入 CSA 低位进位槽及最终加法器的最低进位输入。
-5. **细移位与并行粘滞位**：模块在 55 位宽度内按 `rawDiff(4:0)` 执行 0..31 位右移，得到 `cFine55`。模块并行计算 24 位 `c.sig` 的前缀或向量并按 `rawDiff - 53` 选出 `cSticky`。模块将 `pExt`、`cFine55`、`c.sig`、2 位粗移位量 `rawDiff(6:5)`、`cSticky`、顶指数 `topExp` 及控制标志写入 `s1Reg`。
+5. **完整对齐移位与并行粘滞位**：模块在 55 位宽度内按 `rawDiff(4:0)` 执行 0..31 位细移位得到 `cFine55`，并用单级独热选择（每比特最多 2 路选通）合并 0/32/64 位粗移位与 `cAbovePNoZero`/`shiftGe76` 边界选通，直接产出 76 位 `cAligned`。同时并行计算 24 位 `c.sig` 的前缀或向量选出 `cSticky`，将对称的 77 位 `pExt`/`cExt`、顶指数 `topExp` 及控制标志写入 `s1Reg`。
 
 ### 第二流水线级：`FpFmaAddLza`
 
-1. **粗移位与对齐选通**：模块将 `cFine55` 低位补 21 个零恢复为 76 位，按 `cCoarseShift(1:0)` 执行 32 位与 64 位右移，再按 `cAbovePNoZero` 与 `shiftGe76` 选出 `cAligned`，并与 `cSticky` 拼成 77 位 `cExt`。
-2. **77 位有效加减法**：模块将 `pExt + cExt` 与 `pExt - cExt` 合并为单条 78 位加减法进位链，并并行计算 77 位 `cExt - pExt`。模块根据 `effSub` 与借位标志 `cGreater` 选出 77 位无符号幅值 `mag77` 与结果符号 `resSign`。
-3. **并行抵消判零**：模块复用逐位相等向量 `eVec = ~(pExt ^ cExt)` 并行判定有效减法精确归零（`cancelledZero`）。
-4. **单树前导零预测**：模块在 `(pExt, cExt)` 上计算双向 3 位窗口有效减法掩码 `fSub`，并将 `pExt | cExt` 预左移 1 位同时保留最高位以构成有效加法掩码。模块按 `effSub` 选择掩码后送入单棵 128 位对数前导零计数树，输出 `rawLzaShift`。
-5. **钳位左移量**：模块按格式的最小合法偏置指数 `minRawExp`（`F8e8m0fnu` 为 `0`，其余格式为 `1`），将 `rawLzaShift` 钳位在 `topExp - minRawExp` 以内，生成 `clampedShift` 与允许 1 位修正标志 `canCorr`，写入 `s2Reg`。
+1. **77 位有效加减法**：模块直接消费 `s1Reg` 输出的 77 位 `pExt` 与 `cExt`，将 `pExt + cExt` 与 `pExt - cExt` 合并为单条 78 位加减法进位链，并并行计算 77 位 `cExt - pExt`。模块根据 `effSub` 与借位标志 `cGreater` 选出 77 位无符号幅值 `mag77` 与结果符号 `resSign`。
+2. **并行抵消判零**：模块复用逐位相等向量 `eVec = ~(pExt ^ cExt)` 并行判定有效减法精确归零（`cancelledZero`）。
+3. **单树前导零预测**：模块在 `(pExt, cExt)` 上计算双向 3 位窗口有效减法掩码 `fSub`，并将 `pExt | cExt` 预左移 1 位同时保留最高位以构成有效加法掩码。模块按 `effSub` 选择掩码后送入单棵 128 位对数前导零计数树，输出 `rawLzaShift`。
+4. **钳位左移量**：模块按格式的最小合法偏置指数 `minRawExp`（`F8e8m0fnu` 为 `0`，其余格式为 `1`），将 `rawLzaShift` 钳位在 `topExp - minRawExp` 以内，生成 `clampedShift` 与允许 1 位修正标志 `canCorr`，写入 `s2Reg`。
 
 ### 第三流水线级：`FpFmaNorm`
 
@@ -144,11 +144,11 @@ flowchart LR
 
 ### 组合比较旁路：`FpCmp`
 
-`FpCmp` 直接消费 `unpackA` 与 `unpackC` 的 `FpInternal` 输出及 4 位条件掩码 `cond`（`[bit3=U, bit2=L, bit1=G, bit0=E]`）：
+`FpCmp` 直接对原始操作数低 31 位执行按格式掩码后的无符号幅值比较，并与 `unpackA`/`unpackC` 的标量标志（`sign`、`isZero`、`isNaN`）并行计算，最终按 4 位条件掩码 `cond`（`[bit3=U, bit2=L, bit1=G, bit0=E]`）输出：
 
-1. **NaN 与零判定**：`isU = a.isNaN || b.isNaN`；`bothZero = a.isZero && b.isZero`（保证 `+0.0 == -0.0`，而 `F8e8m0fnu` 的 `isZero` 恒为 `false`，`F8e4m3fnuz`/`F8e5m2fnuz` 的 `0x80` 映射至 `isNaN`）。
-2. **33 位无符号幅值保序比较**：构造 `magA = Cat(a.isInf, a.rawExp, a.sig)` 与 `magB = Cat(b.isInf, b.rawExp, b.sig)`，在全部 12 种格式（含次正规数、无符号 `F8e8m0fnu` 与无穷大）上严格保序，计算 `magEq = (magA === magB)` 与 `magLt = (magA < magB)`。
-3. **关系生成与掩码输出**：当 `!isU` 时，生成 `isE = !isU && (bothZero || ((a.sign === b.sign) && magEq))`、`isL = !isU && !bothZero && Mux(a.sign =/= b.sign, a.sign, !magEq && (a.sign ^ magLt))` 与 `isG = !isU && !isE && !isL`，最终输出 `(cond & Cat(isU, isL, isG, isE)).orR`。
+1. **NaN 与零判定（并行分支）**：`isU = aIsNaN || bIsNaN`；`bothZero = aIsZero && bIsZero`（保证 `+0.0 == -0.0`，而 `F8e8m0fnu` 的 `isZero` 恒为 `false`，`F8e4m3fnuz`/`F8e5m2fnuz` 的 `0x80` 映射至 `isNaN`）。
+2. **31 位原生幅值保序比较（并行主路径）**：按 `fmtOH` 生成静态位掩码 `magMask`（屏蔽符号位、高位无关位与 `Tf32` 低 13 位忽略位），直接计算 `magA = rawA & magMask`、`magB = rawB & magMask`，在全部 12 种格式的非 NaN 值域（含次正规数、无符号 `F8e8m0fnu` 与无穷大）上严格保序，得到 `magEq`、`magLt` 与 `magGt = !magEq && !magLt`。
+3. **关系生成与掩码输出**：当 `!isU` 时并行生成 `isE`、`isL`、`isG`，最终输出 `(cond & Cat(isU, isL, isG, isE)).orR`。
 
 ### 第四流水线级：`FpRoundPack`
 
@@ -199,7 +199,7 @@ flowchart LR
 |---|---|---|
 | `funbox/src/core/fpu/FpFormat.scala` | `FpOp`、`FpInternal`、`NanEncoding`、`FpFormatSpec`、`FpFormatTable` | 定义操作枚举（`Add`、`Cmp`）、内部数据格式、静态格式规格表与表驱动查询工具 |
 | `funbox/src/core/fpu/FpUnpack.scala` | `FpUnpack` | 将 64 位输入解包为 `FpInternal` |
-| `funbox/src/core/fpu/FpCmp.scala` | `FpCmpIO`、`FpCmp` | 基于 `FpInternal` 与 4 位条件码执行组合浮点比较 |
+| `funbox/src/core/fpu/FpCmp.scala` | `FpCmpIO`、`FpCmp` | 基于原生掩码幅值与 `sign`/`isZero`/`isNaN` 标志执行组合浮点比较 |
 | `funbox/src/core/fpu/FpFma.scala` | `FpFmaAlign`、`FpFmaAddLza`、`FpFmaNorm`、`FpFma` | 实现 3 级流水线统一乘加核心（第一至第三流水线级） |
 | `funbox/src/core/fpu/FpRoundPack.scala` | `FpRoundPack` | 实现舍入、溢出/饱和处理与 64 位零扩展打包（第四流水线级） |
 | `funbox/src/core/fpu/Fpu.scala` | `FpuReq`、`FpuIO`、`Fpu` | 封装 4 级流水乘加核心与组合 `FpCmp` 旁路顶层接口 |

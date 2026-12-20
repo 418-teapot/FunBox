@@ -6,37 +6,58 @@ import funbox.isa._
 
 /** Combinational floating-point comparator ports. */
 class FpCmpIO extends Bundle {
-  val a = Input(new FpInternal)
-  val b = Input(new FpInternal)
+  val fmtOH = Input(UInt(FpFormatTable.numFormats.W))
+  val rawA = Input(UInt(31.W))
+  val rawB = Input(UInt(31.W))
+  val aSign = Input(Bool())
+  val aIsZero = Input(Bool())
+  val aIsNaN = Input(Bool())
+  val bSign = Input(Bool())
+  val bIsZero = Input(Bool())
+  val bIsNaN = Input(Bool())
   val cond = Input(UInt(Format.CmpRR.Cond.width.W))
   val result = Output(Bool())
 }
 
-/** Combinational comparator over unpacked `FpInternal` operands and 4-bit
-  * `[U, L, G, E]` ISA condition mask.
+/** Combinational comparator over masked native magnitude bits (order-preserving
+  * across all supported non-NaN encodings), parallel sign/zero/NaN flags, and
+  * 4-bit `[U, L, G, E]` ISA condition mask.
   */
 class FpCmp extends Module {
+  require(
+    FpFormatTable.specs.forall(s => s.expBits + s.fracBits + s.shift <= 31),
+    "all format magnitude bits must fit within bits [30:0]"
+  )
+
   val io = IO(new FpCmpIO)
 
-  private val a = io.a
-  private val b = io.b
+  // Mask off sign, unused upper bits, and TF32 ignored low bits so the 31-bit
+  // comparator runs directly on raw operands in parallel with NaN/zero unpack.
+  private val magMask = FpFormatTable.constByFmt(io.fmtOH, 31)(_.magMask)
+  private val magA = io.rawA & magMask
+  private val magB = io.rawB & magMask
 
-  private val isU = a.isNaN || b.isNaN
-  private val bothZero = a.isZero && b.isZero
-
-  private val magA = Cat(a.isInf, a.rawExp, a.sig)
-  private val magB = Cat(b.isInf, b.rawExp, b.sig)
   private val magEq = magA === magB
   private val magLt = magA < magB
+  private val magGt = !magEq && !magLt
 
-  private val isE = !isU && (bothZero || ((a.sign === b.sign) && magEq))
+  private val isU = io.aIsNaN || io.bIsNaN
+  private val bothZero = io.aIsZero && io.bIsZero
+  private val sameSign = io.aSign === io.bSign
+
+  private val isE = !isU && (bothZero || (sameSign && magEq))
   private val isL =
     !isU && !bothZero && Mux(
-      a.sign =/= b.sign,
-      a.sign,
-      !magEq && (a.sign ^ magLt)
+      sameSign,
+      Mux(io.aSign, magGt, magLt),
+      io.aSign
     )
-  private val isG = !isU && !isE && !isL
+  private val isG =
+    !isU && !bothZero && Mux(
+      sameSign,
+      Mux(io.aSign, magLt, magGt),
+      !io.aSign
+    )
 
   io.result := (io.cond & Cat(isU, isL, isG, isE)).orR
 }

@@ -44,12 +44,17 @@ class Alu extends Module {
   private val indexedWidths = laneWidths.zipWithIndex
   private val ascWidths = indexedWidths.reverse
 
-  // Single 64-bit adder: lower `w` bits of `rs1 + rhsEff + isCmp` are independent of bits >= w.
+  // Single 64-bit adder via carry-in slot concatenation: lower `w` bits of
+  // `rs1 + rhsEff + isCmp` are independent of bits >= w.
   private val rhsEff = Mux(io.isCmp, ~io.rs2Data, io.rs2Data)
-  private val sum = io.rs1Data + rhsEff + io.isCmp
+  private val sum =
+    (Cat(io.rs1Data, 1.U(1.W)) + Cat(rhsEff, io.isCmp))(IsaConstants.Xlen, 1)
+
+  private val maxWidth = laneWidths.head
+  private val minSel = laneWidths.length - 1
 
   private def selectLaneSign(word: UInt): Bool = {
-    MuxLookup(widthSel, word(laneWidths.head - 1))(
+    MuxLookup(widthSel, word(maxWidth - 1))(
       indexedWidths.map { case (w, sel) => sel.U -> word(w - 1) }
     )
   }
@@ -58,10 +63,17 @@ class Alu extends Module {
   private val rhsSign = selectLaneSign(rhsEff)
   private val sumSign = selectLaneSign(sum)
 
-  // Carry out of bit `w - 1` reconstructed from `(a, b, s)` at that bit position.
-  private val uCarry =
-    (lhsSign && rhsSign) || ((lhsSign || rhsSign) && !sumSign)
-  private val sOverflow = (lhsSign === rhsSign) && (sumSign =/= lhsSign)
+  // Precompute carry/overflow/clamp/sign-extension/comparison controls for both
+  // `sumSign = 0` and `sumSign = 1` in parallel with the 64-bit carry chain.
+  private val uCarry0 = lhsSign || rhsSign
+  private val uCarry1 = lhsSign && rhsSign
+  private val sOverflow0 = lhsSign && rhsSign
+  private val sOverflow1 = !lhsSign && !rhsSign
+
+  private val clampEn0 = io.sat && Mux(signed, sOverflow0, uCarry0)
+  private val clampEn1 = io.sat && Mux(signed, sOverflow1, uCarry1)
+  private val extBit0 = signed && clampEn0 && lhsSign
+  private val extBit1 = signed && (!clampEn1 || lhsSign)
 
   // Independent equality tree so `isE` does not sit behind the 64-bit carry chain.
   private val diff = io.rs1Data ^ io.rs2Data
@@ -73,37 +85,43 @@ class Alu extends Module {
     .zip(ascWidths)
     .map { case ((_, eq), (_, sel)) => sel.U -> eq }
   private val isE = MuxLookup(widthSel, eqByWidth.last._2)(eqByWidth)
-  private val isL = Mux(signed, sumSign ^ sOverflow, !uCarry)
+  private val isL0 = Mux(signed, sOverflow0, !uCarry0)
+  private val isL1 = Mux(signed, !sOverflow1, !uCarry1)
+  private val isL = Mux(sumSign, isL1, isL0)
   private val isG = !isE && !isL
   io.cmpResult := (io.cond(2, 0) & Cat(isL, isG, isE)).orR
 
-  private val clampEn = io.sat && Mux(signed, sOverflow, uCarry)
   private val bodyClampVal = !signed || !lhsSign
   private val msbClampVal = !signed || lhsSign
-  private val extBit = signed && Mux(clampEn, lhsSign, sumSign)
 
-  private val maxWidth = laneWidths.head
-  private val minSel = laneWidths.length - 1
   private val prevWidths = 0 +: ascWidths.init.map(_._1)
   private val segments =
     prevWidths.zip(ascWidths).map { case (prev, (w, sel)) =>
       val outside = if (sel == minSel) false.B else widthSel > sel.U
-      val overrideEn = outside || clampEn
-
       val msbClamp =
         if (w == maxWidth) msbClampVal
         else Mux(widthSel === sel.U, msbClampVal, bodyClampVal)
-      val msbBit = Mux(overrideEn, Mux(outside, extBit, msbClamp), sum(w - 1))
-
       val bodyWidth = w - 1 - prev
-      if (bodyWidth > 0) {
-        val bodyVal = Mux(outside, extBit, bodyClampVal)
-        val bodyBits =
-          Mux(overrideEn, Fill(bodyWidth, bodyVal), sum(w - 2, prev))
-        Cat(msbBit, bodyBits)
-      } else {
-        msbBit
+
+      def resolveCandidate(clampEnC: Bool, extBitC: Bool): UInt = {
+        val overrideEn = outside || clampEnC
+        val msbFill = Mux(outside, extBitC, msbClamp)
+        val msbBit = Mux(overrideEn, msbFill, sum(w - 1))
+        if (bodyWidth > 0) {
+          val bodyFill = Mux(outside, extBitC, bodyClampVal)
+          val bodyBits =
+            Mux(overrideEn, Fill(bodyWidth, bodyFill), sum(w - 2, prev))
+          Cat(msbBit, bodyBits)
+        } else {
+          msbBit
+        }
       }
+
+      Mux(
+        sumSign,
+        resolveCandidate(clampEn1, extBit1),
+        resolveCandidate(clampEn0, extBit0)
+      )
     }
 
   io.result := Cat(segments.reverse)

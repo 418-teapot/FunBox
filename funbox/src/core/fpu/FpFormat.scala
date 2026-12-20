@@ -57,6 +57,7 @@ final case class FpFormatSpec(
     if (hasSign) BigInt(1) << (totalBits - 1 + shift) else BigInt(0)
   val expMask: Int = (1 << expBits) - 1
   val fracMask: Int = (1 << fracBits) - 1
+  val magMask: BigInt = ((BigInt(1) << (expBits + fracBits)) - 1) << shift
   val minRawExp: Int = minExp + bias
   val maxRawExp: Int = maxExp + bias
 }

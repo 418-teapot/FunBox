@@ -20,12 +20,7 @@ class FpFmaAligned extends Bundle {
   val zeroSign = Bool()
   val topExp = SInt(11.W)
   val pExt = UInt(77.W)
-  val cFine55 = UInt(55.W)
-  val cSig = UInt(24.W)
-  val cCoarseShift = UInt(2.W)
-  val cAbovePNoZero = Bool()
-  val shiftGe76 = Bool()
-  val cSticky = Bool()
+  val cExt = UInt(77.W)
 }
 
 /** Stage 2 -> Stage 3 payload produced by `FpFmaAddLza`. */
@@ -77,8 +72,8 @@ class FpFmaAlignIO extends Bundle {
   val out = Output(new FpFmaAligned)
 }
 
-/** Combinational Stage 1: special-case resolution, 24x24 product, fine
-  * alignment shift (0..31 bits), and parallel sticky precomputation.
+/** Combinational Stage 1: special-case resolution, 24x24 product, full 76-bit
+  * alignment shift, and parallel sticky precomputation.
   */
 class FpFmaAlign extends Module {
   val io = IO(new FpFmaAlignIO)
@@ -136,9 +131,9 @@ class FpFmaAlign extends Module {
     Mux(cAboveP, cEffExp, Mux(pUnderflows, minRawExp, pTopRaw))
 
   // Align `c.sig` in the 76-bit fixed-anchor window (`c.sig` starts at [75:52]
-  // with 52 trailing zeros). Fine right-shift (0..31 bits) leaves [20:0] zero
-  // and drops no bits; coarse shift (32/64 bits) and final alignment selection
-  // run at the start of Stage 2.
+  // with 52 trailing zeros). Fine right-shift (0..31 bits) leaves [20:0] zero;
+  // coarse shift (0/32/64 bits) and boundary selection merge in a flat 1-hot
+  // mux (at most 2 active terms per bit position).
   private val alignWindowBits = 76
   private val cPreZeroPad = 52
   private val fineShiftMax = 31
@@ -168,6 +163,17 @@ class FpFmaAlign extends Module {
     Mux(pUnderflows || cAboveP, 0.U(76.W), Cat(0.U(26.W), prod48, 0.U(2.W)))
   private val pSticky = (pUnderflows || cAboveP) && !pIsZero
 
+  private val cShiftActive = !cAbovePNoZero && !shiftGe76
+  private val coarseSel = shiftAmt(6, 5)
+  private val cAligned = Mux1H(
+    Seq(
+      cAbovePNoZero -> Cat(io.c.sig, 0.U(52.W)),
+      (cShiftActive && (coarseSel === 0.U)) -> Cat(cFine55, 0.U(21.W)),
+      (cShiftActive && (coarseSel === 1.U)) -> Cat(0.U(32.W), cFine55(54, 11)),
+      (cShiftActive && (coarseSel === 2.U)) -> Cat(0.U(64.W), cFine55(54, 43))
+    )
+  )
+
   io.out.fmtOH := io.fmtOH
   io.out.rounding := io.rounding
   io.out.sat := io.sat
@@ -182,12 +188,7 @@ class FpFmaAlign extends Module {
   io.out.zeroSign := zeroSign
   io.out.topExp := topExp
   io.out.pExt := Cat(prodWin, pSticky)
-  io.out.cFine55 := cFine55
-  io.out.cSig := io.c.sig
-  io.out.cCoarseShift := shiftAmt(6, 5)
-  io.out.cAbovePNoZero := cAbovePNoZero
-  io.out.shiftGe76 := shiftGe76
-  io.out.cSticky := cSticky
+  io.out.cExt := Cat(cAligned, cSticky)
 }
 
 /** Stage 2 ports for 77-bit effective add/sub and parallel LZA. */
@@ -196,29 +197,14 @@ class FpFmaAddLzaIO extends Bundle {
   val out = Output(new FpFmaAddLzaOut)
 }
 
-/** Combinational Stage 2: coarse alignment shift (32/64 bits), final alignment
-  * selection, and 77-bit effective add/sub in parallel with bidirectional
-  * Schmookler-Nowka LZA and single logarithmic tree CLZ.
+/** Combinational Stage 2: 77-bit effective add/sub in parallel with
+  * bidirectional Schmookler-Nowka LZA and single logarithmic tree CLZ.
   */
 class FpFmaAddLza extends Module {
   val io = IO(new FpFmaAddLzaIO)
 
   private val pExt = io.in.pExt
-  private val cAfterFine = Cat(io.in.cFine55, 0.U(21.W))
-  private val cAfter32 = Mux(
-    io.in.cCoarseShift(0),
-    Cat(0.U(32.W), cAfterFine(75, 32)),
-    cAfterFine
-  )
-  private val cShifted = Mux(
-    io.in.cCoarseShift(1),
-    Cat(0.U(64.W), cAfter32(75, 64)),
-    cAfter32
-  )
-  private val cPre = Cat(io.in.cSig, 0.U(52.W))
-  private val cAligned =
-    Mux(io.in.cAbovePNoZero, cPre, Mux(io.in.shiftGe76, 0.U(76.W), cShifted))
-  private val cExt = Cat(cAligned, io.in.cSticky)
+  private val cExt = io.in.cExt
   private val effSub = io.in.effSub
 
   private val cOp = Mux(effSub, ~cExt, cExt)

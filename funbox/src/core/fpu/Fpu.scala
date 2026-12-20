@@ -42,8 +42,15 @@ class Fpu extends Module {
   unpackC.io.fmtOH := io.req.bits.fmtOH
   unpackC.io.raw := io.req.bits.rs2Data
 
-  cmp.io.a := unpackA.io.out
-  cmp.io.b := unpackC.io.out
+  cmp.io.fmtOH := io.req.bits.fmtOH
+  cmp.io.rawA := io.req.bits.rs1Data(30, 0)
+  cmp.io.rawB := io.req.bits.rs2Data(30, 0)
+  cmp.io.aSign := unpackA.io.out.sign
+  cmp.io.aIsZero := unpackA.io.out.isZero
+  cmp.io.aIsNaN := unpackA.io.out.isNaN
+  cmp.io.bSign := unpackC.io.out.sign
+  cmp.io.bIsZero := unpackC.io.out.isZero
+  cmp.io.bIsNaN := unpackC.io.out.isNaN
   cmp.io.cond := io.req.bits.cond
   io.cmpResult := cmp.io.result
 

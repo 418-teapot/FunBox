@@ -466,6 +466,94 @@ class FpuSpec extends AnyFlatSpec {
         0xbf800000L,
         0xbf7fffffL
       ),
+      // coarse-shift Mux1H transitions (rawDiff = 31/32, 63/64, 75/76)
+      // For F32 with a = 1.0 (rawExp = 127), rawDiff = 27 - e_c.
+      // rawDiff = 31 (c = 2^-4): 1.0 + 2^-4 = 1.0625 (0x3f880000)
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rup,
+        false,
+        0x3f800000L,
+        0x3d800000L,
+        0x3f880000L
+      ),
+      // rawDiff = 32 (c = 2^-5): 1.0 + 2^-5 = 1.03125 (0x3f840000)
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rup,
+        false,
+        0x3f800000L,
+        0x3d000000L,
+        0x3f840000L
+      ),
+      // rawDiff = 63 (c = 2^-36): sticky/guard forces Rup -> 0x3f800001, Rtz -> 0x3f800000
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rup,
+        false,
+        0x3f800000L,
+        0x2d800000L,
+        0x3f800001L
+      ),
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rtz,
+        false,
+        0x3f800000L,
+        0x2d800000L,
+        0x3f800000L
+      ),
+      // rawDiff = 64 (c = 2^-37): coarseSel 1 -> 2 transition
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rup,
+        false,
+        0x3f800000L,
+        0x2d000000L,
+        0x3f800001L
+      ),
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rtz,
+        false,
+        0x3f800000L,
+        0x2d000000L,
+        0x3f800000L
+      ),
+      // rawDiff = 75 (c = 2^-48): cLostSticky=false, cFine55(43) is the sole non-zero bit
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rup,
+        false,
+        0x3f800000L,
+        0x27800000L,
+        0x3f800001L
+      ),
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rtz,
+        false,
+        0x3f800000L,
+        0x27800000L,
+        0x3f800000L
+      ),
+      // rawDiff = 76 (c = 2^-49): shiftGe76=true, cAligned=0, relies on cSticky
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rup,
+        false,
+        0x3f800000L,
+        0x27000000L,
+        0x3f800001L
+      ),
+      FpCase(
+        OperandType.F32,
+        RoundingMode.Rtz,
+        false,
+        0x3f800000L,
+        0x27000000L,
+        0x3f800000L
+      ),
       // far-shift sticky (rawDiff >= 76): 1.0 + (-2^-74)
       FpCase(
         OperandType.F32,
@@ -748,8 +836,7 @@ class FpuSpec extends AnyFlatSpec {
   }
 
   it should "compare all 12 float formats across all 16 conditions without triggering FMA pipeline" in {
-    val dirtyLow13 = BigInt("1fff", 16)
-    val dirtyHigh32 = BigInt("deadbeef00000000", 16)
+    val mask64 = (BigInt(1) << 64) - 1
     simulate(new Fpu) { dut =>
       dut.io.req.valid.poke(false.B)
       dut.io.req.bits.fpOp.poke(FpOp.Cmp)
@@ -761,9 +848,7 @@ class FpuSpec extends AnyFlatSpec {
 
       for (spec <- FpFormatTable.specs) {
         val values = boundaryValues(spec)
-        val dirtyMask =
-          if (spec.opType == OperandType.Tf32) dirtyHigh32 | dirtyLow13
-          else dirtyHigh32
+        val dirtyMask = (~(spec.magMask | spec.signBitMask)) & mask64
         dut.io.req.bits.fmtOH.poke(FpFormatTable.fmtOHLit(spec.opType).U)
         for {
           (a, i) <- values.zipWithIndex
