@@ -8,6 +8,7 @@
 #![forbid(unused, clippy::multiple_crate_versions)]
 
 pub mod bytecode;
+pub mod doc;
 pub mod scala;
 
 mod instruction;

@@ -365,7 +365,7 @@ static FORMAT_EXIT: FormatSpec = FormatSpec {
 pub static ADD_RR: InstructionSpec = InstructionSpec {
     id: "Add",
     name: "add",
-    summary: "Add two register operands.",
+    summary: "将两个寄存器操作数相加并写入目标寄存器",
     category: Category::Arithmetic,
     operation: Operation::Add,
     format: &FORMAT_RR,
@@ -376,7 +376,7 @@ pub static ADD_RR: InstructionSpec = InstructionSpec {
 pub static ADD_RI: InstructionSpec = InstructionSpec {
     id: "Addi",
     name: "add",
-    summary: "Add a register operand and a 32-bit immediate.",
+    summary: "将寄存器操作数与 32 位立即数相加并写入目标寄存器",
     category: Category::Arithmetic,
     operation: Operation::Add,
     format: &FORMAT_RI,
@@ -387,7 +387,7 @@ pub static ADD_RI: InstructionSpec = InstructionSpec {
 pub static LOAD: InstructionSpec = InstructionSpec {
     id: "Load",
     name: "load",
-    summary: "Load a value from memory.",
+    summary: "从指定地址空间加载数据到目标寄存器",
     category: Category::Memory,
     operation: Operation::Load,
     format: &FORMAT_LOAD,
@@ -398,7 +398,7 @@ pub static LOAD: InstructionSpec = InstructionSpec {
 pub static STORE: InstructionSpec = InstructionSpec {
     id: "Store",
     name: "store",
-    summary: "Store a register value to memory.",
+    summary: "将源寄存器的数据写入指定地址空间的内存",
     category: Category::Memory,
     operation: Operation::Store,
     format: &FORMAT_STORE,
@@ -409,7 +409,7 @@ pub static STORE: InstructionSpec = InstructionSpec {
 pub static CMP_RR: InstructionSpec = InstructionSpec {
     id: "Cmp",
     name: "cmp",
-    summary: "Compare two register operands into a predicate.",
+    summary: "比较两个寄存器操作数并将结果写入目标谓词寄存器",
     category: Category::Comparison,
     operation: Operation::Cmp,
     format: &FORMAT_CMP_RR,
@@ -420,7 +420,7 @@ pub static CMP_RR: InstructionSpec = InstructionSpec {
 pub static CMP_RI: InstructionSpec = InstructionSpec {
     id: "Cmpi",
     name: "cmp",
-    summary: "Compare a register operand and a 32-bit immediate into a predicate.",
+    summary: "比较寄存器操作数与 32 位立即数并将结果写入目标谓词寄存器",
     category: Category::Comparison,
     operation: Operation::Cmp,
     format: &FORMAT_CMP_RI,
@@ -431,7 +431,7 @@ pub static CMP_RI: InstructionSpec = InstructionSpec {
 pub static BR: InstructionSpec = InstructionSpec {
     id: "Br",
     name: "br",
-    summary: "Conditionally branch by a signed instruction-count offset.",
+    summary: "按有符号指令数偏移量进行条件跳转",
     category: Category::Control,
     operation: Operation::Br,
     format: &FORMAT_BR,
@@ -442,7 +442,7 @@ pub static BR: InstructionSpec = InstructionSpec {
 pub static EXIT: InstructionSpec = InstructionSpec {
     id: "Exit",
     name: "exit",
-    summary: "Halt program execution.",
+    summary: "终止程序执行",
     category: Category::Control,
     operation: Operation::Exit,
     format: &FORMAT_EXIT,

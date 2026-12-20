@@ -12,6 +12,12 @@ path = "src/bin/fun-isa-scala.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "fun-isa-doc"
+path = "src/bin/fun-isa-doc.rs"
+test = false
+bench = false
+
 [features]
 test-utils = []
 

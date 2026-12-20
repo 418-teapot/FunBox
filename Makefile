@@ -17,14 +17,20 @@ AVAILABLE_PDKS := $(notdir $(wildcard pdks/*))
 
 .DEFAULT_GOAL := all
 
-.PHONY: all build test check format clean expunge
+.PHONY: all build test check format clean expunge docs docs-clean
 
 all: check build test
 build: funbox rust $(if $(BOARD),fpga) $(if $(PDK),asic)
 test: funbox-test rust-test tools-test lit-test
 check: funbox-check rust-check tools-check $(if $(BOARD),fpga-check) $(if $(PDK),asic-check)
 format: funbox-format rust-format tools-format
-clean: funbox-clean rust-clean fpga-clean asic-clean lit-clean
+clean: funbox-clean rust-clean fpga-clean asic-clean lit-clean docs-clean
+
+docs:
+	$(RUST_CARGO) run -p isa --bin fun-isa-doc -- -o out/docs/isa-reference.md
+
+docs-clean:
+	rm -rf -- out/docs
 
 expunge: clean
 	rm -rf -- "$(COURSIER_ROOT)" "$(PDK_ROOT)"
