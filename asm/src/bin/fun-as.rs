@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use isa::{asm, verify};
+use asm::verify;
 
 mod args;
 

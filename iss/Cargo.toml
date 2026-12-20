@@ -13,6 +13,7 @@ test = false
 bench = false
 
 [dependencies]
+asm = { path = "../asm" }
 isa = { path = "../isa" }
 rustc_apfloat = "=0.2.3"
 serde = "1"

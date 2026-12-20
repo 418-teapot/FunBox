@@ -2,12 +2,15 @@
 
 pub mod error;
 pub mod format;
+mod semantic;
 pub mod spec;
 
 #[cfg(test)]
 mod test;
 
 use std::fmt;
+
+pub use self::semantic::{Guard, MemoryAddr, RegOrImm, SemanticInst};
 
 use self::error::Error;
 use self::format::{FieldKind, FieldSpec, fits};

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use isa::{Instruction, asm};
+use isa::Instruction;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 

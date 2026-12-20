@@ -331,6 +331,8 @@ impl Extension {
     }
 }
 
+/// Inclusive signed `(min, max)` bounds for a `bits`-wide two's-complement
+/// offset field, or `None` if `bits` is `0` or greater than `32`.
 #[must_use]
 pub const fn offset_bounds(bits: u32) -> Option<(i32, i32)> {
     if bits == 0 || bits > i32::BITS {
@@ -346,6 +348,8 @@ pub const fn offset_bounds(bits: u32) -> Option<(i32, i32)> {
     Some((-half, half - 1))
 }
 
+/// Encodes `offset` as a `bits`-wide two's-complement bit pattern, or `None`
+/// if out of range.
 #[must_use]
 pub fn offset_code(offset: i32, bits: u32) -> Option<u64> {
     let (min, max) = offset_bounds(bits)?;
@@ -359,6 +363,8 @@ pub fn offset_code(offset: i32, bits: u32) -> Option<u64> {
     Some(raw & width_mask(bits))
 }
 
+/// Decodes a `bits`-wide two's-complement bit pattern `code` into a signed
+/// offset, or `None` if invalid.
 #[must_use]
 pub fn offset_from_code(code: u64, bits: u32) -> Option<i32> {
     if bits == 0 || bits > i32::BITS || code > width_mask(bits) {

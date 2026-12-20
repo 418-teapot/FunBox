@@ -16,6 +16,7 @@ test = false
 bench = false
 
 [dependencies]
+asm = { path = "../asm" }
 isa = { path = "../isa" }
 iss = { path = "../iss" }
 marlin = { version = "0.21", features = ["verilog"] }

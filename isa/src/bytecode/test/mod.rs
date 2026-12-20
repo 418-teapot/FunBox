@@ -1,15 +1,28 @@
 use crate::bytecode::{self, Error};
 use crate::test::TestResult;
-use crate::test_utils::add;
-use crate::{RoundingMode, Type};
+use crate::test_utils::{LoadFields, add, add_imm, load};
+use crate::{
+    AccessWidth, AddressSpace, CachePolicy, Extension, RoundingMode, Type,
+};
 
 #[test]
 fn the_binary_form_holds_the_words_least_significant_byte_first() -> TestResult
 {
-    let instructions = crate::asm::assemble(
-        "r1 = add r2, r3 : u64\nr1 = add r2, 0xdeadbeef : u64\n\
-         @p0 r1 = load.ca global[r2+4] : s32",
-    )?;
+    let instructions = vec![
+        add(Type::U64, RoundingMode::None, false, 1, 2, 3)?,
+        add_imm(Type::U64, RoundingMode::None, false, 1, 2, 0xdead_beef)?,
+        load(LoadFields {
+            space: AddressSpace::Global,
+            width: AccessWidth::W32,
+            cache: CachePolicy::Ca,
+            pred: 0,
+            pred_inv: false,
+            rd: 1,
+            base: 2,
+            ext: Extension::Sign,
+            offset: 4,
+        })?,
+    ];
     let bytes = bytecode::encode(&instructions);
 
     assert_eq!(
@@ -43,8 +56,14 @@ fn the_binary_form_holds_the_words_least_significant_byte_first() -> TestResult
 #[test]
 fn a_word_that_is_no_instruction_states_its_offset_and_its_bits() -> TestResult
 {
-    let mut bytes =
-        bytecode::encode(&crate::asm::assemble("r1 = add r2, r3 : u64")?);
+    let mut bytes = bytecode::encode(&[add(
+        Type::U64,
+        RoundingMode::None,
+        false,
+        1,
+        2,
+        3,
+    )?]);
     bytes.extend_from_slice(&u64::MAX.to_le_bytes());
 
     assert_eq!(
@@ -83,8 +102,14 @@ fn an_unmapped_type_does_not_decode() -> TestResult {
 
 #[test]
 fn a_partial_word_states_its_offset() -> TestResult {
-    let mut bytes =
-        bytecode::encode(&crate::asm::assemble("r1 = add r2, r3 : u64")?);
+    let mut bytes = bytecode::encode(&[add(
+        Type::U64,
+        RoundingMode::None,
+        false,
+        1,
+        2,
+        3,
+    )?]);
     bytes.extend_from_slice(&[0_u8; 4]);
 
     assert_eq!(

@@ -2,8 +2,22 @@
 
 use super::WordBuilder;
 use super::format::{
-    ElementKind, ElementSpec, FieldKind, FieldSpec, FormatSpec,
+    ElementKind, ElementSpec, FieldKind, FieldSpec, FormatSpec, GuardSpec,
+    ModifierSpec, SlotSpec, SyntaxSpec,
 };
+
+/// High-level functional category of an instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Category {
+    /// Integer and floating-point arithmetic instructions.
+    Arithmetic,
+    /// Memory load and store instructions.
+    Memory,
+    /// Predicate-producing comparison instructions.
+    Comparison,
+    /// Control-flow and program termination instructions.
+    Control,
+}
 
 /// The operation an instruction performs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,6 +43,10 @@ pub struct InstructionSpec {
     pub id: &'static str,
     /// The mnemonic of the instruction.
     pub name: &'static str,
+    /// Short one-line summary of the instruction for documentation.
+    pub summary: &'static str,
+    /// Functional category of the instruction.
+    pub category: Category,
     /// The operation the instruction performs.
     pub operation: Operation,
     /// The format that states the layout of the instruction.
@@ -102,10 +120,30 @@ const fn field(
     }
 }
 
+const fn opt_mod(field: &'static str) -> ModifierSpec {
+    ModifierSpec {
+        field,
+        required: false,
+    }
+}
+
+const fn req_mod(field: &'static str) -> ModifierSpec {
+    ModifierSpec {
+        field,
+        required: true,
+    }
+}
+
 /// The two-register format: `rd` receives the sum of `rs1` and `rs2`.
 static FORMAT_RR: FormatSpec = FormatSpec {
     name: "RR",
-    assembly: "{rd} = {name}{rounding}{sat} {rs1}, {rs2} : {type}",
+    syntax: SyntaxSpec {
+        guard: None,
+        lhs: &[SlotSpec::Field("rd")],
+        modifiers: &[opt_mod("rounding"), opt_mod("sat")],
+        operands: &[SlotSpec::Field("rs1"), SlotSpec::Field("rs2")],
+        suffix: Some(SlotSpec::Field("type")),
+    },
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("type", 54, 50, FieldKind::Type),
@@ -123,7 +161,13 @@ static FORMAT_RR: FormatSpec = FormatSpec {
 /// The register-immediate format: `rd` receives the sum of `rs1` and `imm`.
 static FORMAT_RI: FormatSpec = FormatSpec {
     name: "RI",
-    assembly: "{rd} = {name}{rounding}{sat} {rs1}, {imm} : {type}",
+    syntax: SyntaxSpec {
+        guard: None,
+        lhs: &[SlotSpec::Field("rd")],
+        modifiers: &[opt_mod("rounding"), opt_mod("sat")],
+        operands: &[SlotSpec::Field("rs1"), SlotSpec::Field("imm")],
+        suffix: Some(SlotSpec::Field("type")),
+    },
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("type", 54, 50, FieldKind::Type),
@@ -140,7 +184,16 @@ static FORMAT_RI: FormatSpec = FormatSpec {
 /// The load format: `rd` receives memory at `base + offset` in `space`.
 static FORMAT_LOAD: FormatSpec = FormatSpec {
     name: "Load",
-    assembly: "@{pred} {rd} = {name}{cache} {address} : {access_type}",
+    syntax: SyntaxSpec {
+        guard: Some(GuardSpec {
+            pred: "pred",
+            inverted: Some("pred_inv"),
+        }),
+        lhs: &[SlotSpec::Field("rd")],
+        modifiers: &[opt_mod("cache")],
+        operands: &[SlotSpec::Element("address")],
+        suffix: Some(SlotSpec::Element("access_type")),
+    },
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("space", 54, 52, FieldKind::Space),
@@ -176,7 +229,16 @@ static FORMAT_LOAD: FormatSpec = FormatSpec {
 /// The store format: `rs` is stored to memory at `base + offset` in `space`.
 static FORMAT_STORE: FormatSpec = FormatSpec {
     name: "Store",
-    assembly: "@{pred} {address} = {name}{cache} {rs} : {type}",
+    syntax: SyntaxSpec {
+        guard: Some(GuardSpec {
+            pred: "pred",
+            inverted: Some("pred_inv"),
+        }),
+        lhs: &[SlotSpec::Element("address")],
+        modifiers: &[opt_mod("cache")],
+        operands: &[SlotSpec::Field("rs")],
+        suffix: Some(SlotSpec::Element("type")),
+    },
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("space", 54, 52, FieldKind::Space),
@@ -213,7 +275,13 @@ static FORMAT_STORE: FormatSpec = FormatSpec {
 /// `rs2`.
 static FORMAT_CMP_RR: FormatSpec = FormatSpec {
     name: "CmpRR",
-    assembly: "{pd} = {name}.{cond} {rs1}, {rs2} : {type}",
+    syntax: SyntaxSpec {
+        guard: None,
+        lhs: &[SlotSpec::Field("pd")],
+        modifiers: &[req_mod("cond")],
+        operands: &[SlotSpec::Field("rs1"), SlotSpec::Field("rs2")],
+        suffix: Some(SlotSpec::Field("type")),
+    },
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("type", 54, 50, FieldKind::Type),
@@ -231,7 +299,13 @@ static FORMAT_CMP_RR: FormatSpec = FormatSpec {
 /// and `imm`.
 static FORMAT_CMP_RI: FormatSpec = FormatSpec {
     name: "CmpRI",
-    assembly: "{pd} = {name}.{cond} {rs1}, {imm} : {type}",
+    syntax: SyntaxSpec {
+        guard: None,
+        lhs: &[SlotSpec::Field("pd")],
+        modifiers: &[req_mod("cond")],
+        operands: &[SlotSpec::Field("rs1"), SlotSpec::Field("imm")],
+        suffix: Some(SlotSpec::Field("type")),
+    },
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("type", 54, 50, FieldKind::Type),
@@ -248,7 +322,16 @@ static FORMAT_CMP_RI: FormatSpec = FormatSpec {
 /// `offset`.
 static FORMAT_BR: FormatSpec = FormatSpec {
     name: "Br",
-    assembly: "@{pred} {name} {offset}",
+    syntax: SyntaxSpec {
+        guard: Some(GuardSpec {
+            pred: "pred",
+            inverted: Some("pred_inv"),
+        }),
+        lhs: &[],
+        modifiers: &[],
+        operands: &[SlotSpec::Field("offset")],
+        suffix: None,
+    },
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("reserved0", 54, 47, FieldKind::Reserved),
@@ -264,7 +347,13 @@ static FORMAT_BR: FormatSpec = FormatSpec {
 /// The exit format: halts program execution unconditionally.
 static FORMAT_EXIT: FormatSpec = FormatSpec {
     name: "Exit",
-    assembly: "{name}",
+    syntax: SyntaxSpec {
+        guard: None,
+        lhs: &[],
+        modifiers: &[],
+        operands: &[],
+        suffix: None,
+    },
     fields: &[
         field("opcode", 63, 55, FieldKind::Opcode),
         field("reserved", 54, 0, FieldKind::Reserved),
@@ -276,6 +365,8 @@ static FORMAT_EXIT: FormatSpec = FormatSpec {
 pub static ADD_RR: InstructionSpec = InstructionSpec {
     id: "Add",
     name: "add",
+    summary: "Add two register operands.",
+    category: Category::Arithmetic,
     operation: Operation::Add,
     format: &FORMAT_RR,
     opcode: 0x01,
@@ -285,6 +376,8 @@ pub static ADD_RR: InstructionSpec = InstructionSpec {
 pub static ADD_RI: InstructionSpec = InstructionSpec {
     id: "Addi",
     name: "add",
+    summary: "Add a register operand and a 32-bit immediate.",
+    category: Category::Arithmetic,
     operation: Operation::Add,
     format: &FORMAT_RI,
     opcode: 0x02,
@@ -294,6 +387,8 @@ pub static ADD_RI: InstructionSpec = InstructionSpec {
 pub static LOAD: InstructionSpec = InstructionSpec {
     id: "Load",
     name: "load",
+    summary: "Load a value from memory.",
+    category: Category::Memory,
     operation: Operation::Load,
     format: &FORMAT_LOAD,
     opcode: 0x03,
@@ -303,6 +398,8 @@ pub static LOAD: InstructionSpec = InstructionSpec {
 pub static STORE: InstructionSpec = InstructionSpec {
     id: "Store",
     name: "store",
+    summary: "Store a register value to memory.",
+    category: Category::Memory,
     operation: Operation::Store,
     format: &FORMAT_STORE,
     opcode: 0x04,
@@ -312,6 +409,8 @@ pub static STORE: InstructionSpec = InstructionSpec {
 pub static CMP_RR: InstructionSpec = InstructionSpec {
     id: "Cmp",
     name: "cmp",
+    summary: "Compare two register operands into a predicate.",
+    category: Category::Comparison,
     operation: Operation::Cmp,
     format: &FORMAT_CMP_RR,
     opcode: 0x05,
@@ -321,6 +420,8 @@ pub static CMP_RR: InstructionSpec = InstructionSpec {
 pub static CMP_RI: InstructionSpec = InstructionSpec {
     id: "Cmpi",
     name: "cmp",
+    summary: "Compare a register operand and a 32-bit immediate into a predicate.",
+    category: Category::Comparison,
     operation: Operation::Cmp,
     format: &FORMAT_CMP_RI,
     opcode: 0x06,
@@ -330,6 +431,8 @@ pub static CMP_RI: InstructionSpec = InstructionSpec {
 pub static BR: InstructionSpec = InstructionSpec {
     id: "Br",
     name: "br",
+    summary: "Conditionally branch by a signed instruction-count offset.",
+    category: Category::Control,
     operation: Operation::Br,
     format: &FORMAT_BR,
     opcode: 0x07,
@@ -339,6 +442,8 @@ pub static BR: InstructionSpec = InstructionSpec {
 pub static EXIT: InstructionSpec = InstructionSpec {
     id: "Exit",
     name: "exit",
+    summary: "Halt program execution.",
+    category: Category::Control,
     operation: Operation::Exit,
     format: &FORMAT_EXIT,
     opcode: 0x08,

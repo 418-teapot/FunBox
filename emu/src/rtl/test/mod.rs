@@ -1,4 +1,3 @@
-use isa::asm;
 use iss::memory::Memory;
 use iss::run::{Step, Writeback};
 

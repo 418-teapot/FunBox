@@ -2,7 +2,6 @@ use super::{ProgramError, Runner, Step, Writeback};
 use crate::execute::ExecuteError;
 use crate::memory::{Memory, MemoryAccess, MemoryOp};
 use crate::regs::Regs;
-use isa::asm;
 use isa::test_utils::{
     LoadFields, StoreFields, add, add_imm, br, exit, load, store,
 };

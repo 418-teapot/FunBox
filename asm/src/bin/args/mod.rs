@@ -3,26 +3,19 @@
 use std::env;
 use std::path::PathBuf;
 
-/// The input file and optional output file (`None` under `--verify-diagnostics`)
-/// a command was given.
+/// Input and optional output paths (`None` under `--verify-diagnostics`).
 pub struct Arguments {
-    /// The file the command reads.
+    /// Input file path.
     pub input: PathBuf,
-    /// The file the command writes (`None` when `--verify-diagnostics` is requested).
+    /// Output file path (`None` under `--verify-diagnostics`).
     pub output: Option<PathBuf>,
 }
 
-/// Reads the input file, output file, and optional `--verify-diagnostics` flag
-/// (when `allow_verify` is `true`) the command was given, which its usage line
-/// `usage` states.
-///
-/// When `--verify-diagnostics` is passed, `output` is returned as `None`.
+/// Parses input, output, and optional `--verify-diagnostics` CLI arguments.
 ///
 /// # Errors
 ///
-/// Returns the report the command prints on its standard error: the usage line
-/// when an argument is missing, and what is wrong with an argument when it is
-/// not one the command takes.
+/// Returns an error string with usage or argument diagnostics.
 pub fn read(usage: &str, allow_verify: bool) -> Result<Arguments, String> {
     let mut input = None;
     let mut output = None;

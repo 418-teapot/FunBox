@@ -1,14 +1,14 @@
-use crate::asm::{self, SourceErrorKind as Kind};
-use crate::test::{TestResult, assert_error};
+use isa::Instruction;
 
-fn assembled(
-    text: &str,
-) -> Result<crate::Instruction, Box<dyn std::error::Error>> {
-    let mut instructions = asm::assemble(text)?;
+use super::{TestResult, assert_error};
+use crate::{SourceErrorKind as Kind, assemble, text};
+
+fn assembled(src: &str) -> Result<Instruction, Box<dyn std::error::Error>> {
+    let mut instructions = assemble(src)?;
 
     if instructions.len() != 1 {
         return Err(format!(
-            "{text:?} assembled to {} instructions",
+            "{src:?} assembled to {} instructions",
             instructions.len()
         )
         .into());
@@ -76,14 +76,22 @@ fn documented_stores_round_trip() -> TestResult {
         let instruction = assembled(written)?;
 
         assert_eq!(instruction.word(), word, "{written:?}");
-        assert_eq!(asm::text(&instruction), canonical, "{written:?}");
+        assert_eq!(text(&instruction), canonical, "{written:?}");
 
-        let decoded = crate::decode(word)?;
+        let decoded = isa::decode(word)?;
 
-        assert_eq!(asm::text(&decoded), canonical);
-        assert_eq!(asm::assemble(&asm::text(&decoded))?[0].word(), word);
+        assert_eq!(text(&decoded), canonical);
+        assert_eq!(assemble(&text(&decoded))?[0].word(), word);
     }
 
+    Ok(())
+}
+
+#[test]
+fn store_allows_whitespace_inside_lhs_address_brackets() -> TestResult {
+    let inst = assembled("@p0 global[ r2 + 4 ] = store r1 : u32")?;
+    assert_eq!(inst.word(), 0x021a_8002_0400_0004_u64);
+    assert_eq!(text(&inst), "@p0 global[r2+4] = store r1 : u32");
     Ok(())
 }
 
@@ -110,13 +118,13 @@ fn store_types_encode_width_and_normalize_to_unsigned() -> TestResult {
     ];
 
     for (written, canonical, width_code) in cases {
-        let text = format!("@p0 generic[r2] = store r1 : {written}");
-        let instruction = assembled(&text)?;
+        let src = format!("@p0 generic[r2] = store r1 : {written}");
+        let instruction = assembled(&src)?;
         let word = 0x0202_8000_0000_0000 | width_code << 50 | 2 << 32 | 1 << 26;
 
-        assert_eq!(instruction.word(), word, "{text:?}");
+        assert_eq!(instruction.word(), word, "{src:?}");
         assert_eq!(
-            asm::text(&instruction),
+            text(&instruction),
             format!("@p0 generic[r2] = store r1 : {canonical}")
         );
     }

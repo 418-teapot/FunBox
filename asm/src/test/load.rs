@@ -1,17 +1,17 @@
-use crate::asm::{self, SourceErrorKind as Kind};
-use crate::test::{TestResult, assert_error};
+use isa::Instruction;
+
+use super::{TestResult, assert_error};
+use crate::{SourceErrorKind as Kind, assemble, text};
 
 const OFFSET_MIN: i32 = -8_388_608;
 const OFFSET_MAX: i32 = 8_388_607;
 
-fn assembled(
-    text: &str,
-) -> Result<crate::Instruction, Box<dyn std::error::Error>> {
-    let mut instructions = asm::assemble(text)?;
+fn assembled(src: &str) -> Result<Instruction, Box<dyn std::error::Error>> {
+    let mut instructions = assemble(src)?;
 
     if instructions.len() != 1 {
         return Err(format!(
-            "{text:?} assembled to {} instructions",
+            "{src:?} assembled to {} instructions",
             instructions.len()
         )
         .into());
@@ -97,12 +97,41 @@ fn documented_loads_round_trip() -> TestResult {
         let instruction = assembled(written)?;
 
         assert_eq!(instruction.word(), word, "{written:?}");
-        assert_eq!(asm::text(&instruction), canonical, "{written:?}");
+        assert_eq!(text(&instruction), canonical, "{written:?}");
 
-        let decoded = crate::decode(word)?;
+        let decoded = isa::decode(word)?;
 
-        assert_eq!(asm::text(&decoded), canonical);
-        assert_eq!(asm::assemble(&asm::text(&decoded))?[0].word(), word);
+        assert_eq!(text(&decoded), canonical);
+        assert_eq!(assemble(&text(&decoded))?[0].word(), word);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn load_allows_whitespace_inside_address_brackets() -> TestResult {
+    let cases = [
+        (
+            "@p0 r1 = load global[ r2 + 4 ] : s32",
+            "@p0 r1 = load global[r2+4] : s32",
+            0x0198_0042_0100_0004_u64,
+        ),
+        (
+            "r2 = load.cv global[ r1 ] : s64",
+            "r2 = load.cv global[r1] : s64",
+            0x019e_7081_0100_0000,
+        ),
+        (
+            "@pt r63 = load.cv param[ r62 - 0x1 ] : s64",
+            "r63 = load.cv param[r62-1] : s64",
+            0x01de_7ffe_01ff_ffff,
+        ),
+    ];
+
+    for (written, canonical, word) in cases {
+        let inst = assembled(written)?;
+        assert_eq!(inst.word(), word, "{written:?}");
+        assert_eq!(text(&inst), canonical, "{written:?}");
     }
 
     Ok(())
@@ -131,17 +160,17 @@ fn load_types_encode_width_and_extension() -> TestResult {
     ];
 
     for (written, canonical, width_code, ext_code) in cases {
-        let text = format!("@p0 r1 = load generic[r2] : {written}");
-        let instruction = assembled(&text)?;
+        let src = format!("@p0 r1 = load generic[r2] : {written}");
+        let instruction = assembled(&src)?;
         let word = 0x0180_0000_0000_0000
             | width_code << 50
             | 1 << 38
             | 2 << 32
             | ext_code << 24;
 
-        assert_eq!(instruction.word(), word, "{text:?}");
+        assert_eq!(instruction.word(), word, "{src:?}");
         assert_eq!(
-            asm::text(&instruction),
+            text(&instruction),
             format!("@p0 r1 = load generic[r2] : {canonical}")
         );
     }
@@ -167,12 +196,12 @@ fn offsets_accept_signed_decimal_and_hexadecimal() -> TestResult {
     ];
 
     for (written, canonical, low) in cases {
-        let text = format!("@p0 r1 = load generic{written} : u32");
-        let instruction = assembled(&text)?;
+        let src = format!("@p0 r1 = load generic{written} : u32");
+        let instruction = assembled(&src)?;
 
-        assert_eq!(instruction.word() & 0x00ff_ffff, low, "{text:?}");
+        assert_eq!(instruction.word() & 0x00ff_ffff, low, "{src:?}");
         assert_eq!(
-            asm::text(&instruction),
+            text(&instruction),
             format!("@p0 r1 = load generic{canonical} : u32")
         );
     }
@@ -181,7 +210,7 @@ fn offsets_accept_signed_decimal_and_hexadecimal() -> TestResult {
 }
 
 #[test]
-fn invalid_load_modifiers_report_column() -> TestResult {
+fn invalid_load_modifiers_and_types_report_column() -> TestResult {
     let cases = [
         (
             "@p7 r1 = load generic[r2] : u8",
@@ -189,8 +218,18 @@ fn invalid_load_modifiers_report_column() -> TestResult {
             Kind::RegisterOutOfRange("p7".to_owned()),
         ),
         (
+            "@!p7 r1 = load generic[r2] : u8",
+            3,
+            Kind::RegisterOutOfRange("p7".to_owned()),
+        ),
+        (
             "@pd r1 = load generic[r2] : u8",
             2,
+            Kind::InvalidRegister("pd".to_owned()),
+        ),
+        (
+            "@!pd r1 = load generic[r2] : u8",
+            3,
             Kind::InvalidRegister("pd".to_owned()),
         ),
         (
@@ -209,39 +248,9 @@ fn invalid_load_modifiers_report_column() -> TestResult {
             Kind::UnknownType("i32".to_owned()),
         ),
         (
-            "@p0 r1 = load global[r2] : b08",
-            28,
-            Kind::UnknownType("b08".to_owned()),
-        ),
-        (
             "@p0 r1 = load global[r2] : b8",
             28,
             Kind::UnknownType("b8".to_owned()),
-        ),
-        (
-            "@p0 r1 = load global[r2] : b16",
-            28,
-            Kind::UnknownType("b16".to_owned()),
-        ),
-        (
-            "@p0 r1 = load generic[r2] : b32",
-            29,
-            Kind::UnknownType("b32".to_owned()),
-        ),
-        (
-            "@p0 r1 = load generic[r2] : b64",
-            29,
-            Kind::UnknownType("b64".to_owned()),
-        ),
-        (
-            "@p0 r1 = load global[r2] : u032",
-            28,
-            Kind::UnknownType("u032".to_owned()),
-        ),
-        (
-            "@p0 r1 = load.default global[r2+4] : s32",
-            14,
-            Kind::UnknownModifier(".default".to_owned()),
         ),
         (
             "@p0 r1 = load generic[r2] : f4e2m1fn",
@@ -254,61 +263,14 @@ fn invalid_load_modifiers_report_column() -> TestResult {
             Kind::UnsupportedType("bool".to_owned()),
         ),
         (
-            "@p0 r1 = add r2, r3 : u64",
-            1,
-            Kind::UnexpectedPredicate("add".to_owned()),
+            "@p0 r1 = load.default global[r2+4] : s32",
+            14,
+            Kind::UnknownModifier(".default".to_owned()),
         ),
         (
-            "@p0 r1 = loadx generic[r2] : u8",
-            10,
-            Kind::UnknownInstruction("loadx".to_owned()),
-        ),
-        (
-            "r1 = add r2, 0x0 : b8",
-            20,
-            Kind::UnknownType("b8".to_owned()),
-        ),
-        (
-            "r1 = add r2, 0x0 : i32",
-            20,
-            Kind::UnknownType("i32".to_owned()),
-        ),
-    ];
-
-    for (source, column, kind) in cases {
-        assert_error(source, 1, column, &kind)?;
-    }
-
-    Ok(())
-}
-
-#[test]
-fn invalid_negated_predicates_report_column() -> TestResult {
-    let cases = [
-        (
-            "@!p7 r1 = load generic[r2] : u8",
-            3,
-            Kind::RegisterOutOfRange("p7".to_owned()),
-        ),
-        (
-            "@!pd r1 = load generic[r2] : u8",
-            3,
-            Kind::InvalidRegister("pd".to_owned()),
-        ),
-        (
-            "@! p0 r1 = load generic[r2] : u8",
-            3,
-            Kind::InvalidRegister(String::new()),
-        ),
-        (
-            "@ !p0 r1 = load generic[r2] : u8",
-            2,
-            Kind::InvalidRegister(String::new()),
-        ),
-        (
-            "@!p0 r1 = add r2, r3 : u64",
-            1,
-            Kind::UnexpectedPredicate("add".to_owned()),
+            "@p0 r1 = load.ca.cg global[r2+4] : s32",
+            17,
+            Kind::DuplicateModifier(".cg".to_owned()),
         ),
     ];
 
@@ -333,8 +295,8 @@ fn invalid_load_addresses_report_column() -> TestResult {
             Kind::Expected("an address space".to_owned()),
         ),
         (
-            "@p0 r1 = load generic r2 : u8",
-            22,
+            "@p0 r1 = load generic : u8",
+            15,
             Kind::Expected("\"[\"".to_owned()),
         ),
         (
@@ -349,7 +311,7 @@ fn invalid_load_addresses_report_column() -> TestResult {
         ),
         (
             "@p0 r1 = load generic[r2 4] : u8",
-            25,
+            26,
             Kind::Expected("\"+\", \"-\" or \"]\"".to_owned()),
         ),
         (

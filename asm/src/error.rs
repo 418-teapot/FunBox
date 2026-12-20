@@ -1,8 +1,10 @@
-//! Errors of the assembly text tools.
+//! Diagnostics emitted by the assembler frontend.
 
 use std::fmt;
 
-/// What is wrong with one line of assembly source.
+use crate::span::Span;
+
+/// What is wrong with a line of assembly source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SourceErrorKind {
     /// The ISA has no instruction of this name.
@@ -13,6 +15,8 @@ pub enum SourceErrorKind {
     UnknownType(String),
     /// The type is not supported by this instruction.
     UnsupportedType(String),
+    /// The rounding mode is not supported for the operand type.
+    UnsupportedRounding(String),
     /// The ISA has no comparison condition of this name.
     UnknownCondition(String),
     /// The comparison condition is not supported for the operand type.
@@ -26,13 +30,15 @@ pub enum SourceErrorKind {
     /// The mnemonic carries a modifier that is not accepted here, such as
     /// `.none` or `.false`.
     UnknownModifier(String),
-    /// The text does not continue with what the template states here.
+    /// The mnemonic carries a duplicate or conflicting modifier.
+    DuplicateModifier(String),
+    /// The text does not continue with what the syntax states here.
     Expected(String),
-    /// The line ends before the template reaches its last operand.
+    /// The line ends before the instruction reaches its last operand.
     MissingOperand,
     /// The operands are not separated by commas.
     MissingComma,
-    /// The line continues past the last operand of the template.
+    /// The line continues past the last expected token.
     TrailingText(String),
     /// The operand is not a general-purpose register or a predicate.
     InvalidRegister(String),
@@ -53,8 +59,10 @@ pub enum SourceErrorKind {
         /// The largest offset the field accepts.
         max: i32,
     },
+    /// A shared element across left-hand side and operands does not match.
+    MismatchedOperand(String),
     /// The format cannot hold the value the text states for a field.
-    Encoding(crate::Error),
+    Encoding(isa::Error),
     /// The label name or branch target syntax is invalid.
     InvalidLabel(String),
     /// A label was defined more than once.
@@ -85,6 +93,12 @@ impl fmt::Display for SourceErrorKind {
             Self::UnsupportedType(name) => {
                 write!(formatter, "the type {name:?} is not supported here")
             }
+            Self::UnsupportedRounding(name) => {
+                write!(
+                    formatter,
+                    "the rounding mode {name:?} is not supported here"
+                )
+            }
             Self::UnknownCondition(name) => {
                 write!(formatter, "the ISA has no condition {name:?}")
             }
@@ -112,6 +126,9 @@ impl fmt::Display for SourceErrorKind {
             Self::UnknownModifier(text) => {
                 write!(formatter, "{text:?} is not a modifier here")
             }
+            Self::DuplicateModifier(text) => {
+                write!(formatter, "duplicate modifier {text:?}")
+            }
             Self::Expected(text) => write!(formatter, "expected {text}"),
             Self::MissingOperand => {
                 write!(formatter, "another operand is missing")
@@ -122,6 +139,29 @@ impl fmt::Display for SourceErrorKind {
             Self::TrailingText(text) => {
                 write!(formatter, "unexpected text {text:?}")
             }
+            Self::InvalidRegister(_)
+            | Self::RegisterOutOfRange(_)
+            | Self::InvalidImmediate(_)
+            | Self::ImmediateOutOfRange(_)
+            | Self::InvalidOffset(_)
+            | Self::OffsetOutOfRange { .. }
+            | Self::MismatchedOperand(_)
+            | Self::Encoding(_) => self.fmt_operand_error(formatter),
+            Self::InvalidLabel(_)
+            | Self::DuplicateLabel(_)
+            | Self::UndefinedLabel(_)
+            | Self::DanglingLabel(_)
+            | Self::LabelNotStandalone(_) => self.fmt_label_error(formatter),
+        }
+    }
+}
+
+impl SourceErrorKind {
+    fn fmt_operand_error(
+        &self,
+        formatter: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        match self {
             Self::InvalidRegister(text) => {
                 write!(formatter, "{text:?} is not a register or a predicate")
             }
@@ -150,19 +190,19 @@ impl fmt::Display for SourceErrorKind {
                     "the offset {text:?} is outside {min}..={max}"
                 )
             }
+            Self::MismatchedOperand(label) => {
+                write!(
+                    formatter,
+                    "operand for {label:?} does not match left-hand side"
+                )
+            }
             Self::Encoding(error) => {
                 write!(formatter, "the format cannot hold the text: {error}")
             }
-            Self::InvalidLabel(_)
-            | Self::DuplicateLabel(_)
-            | Self::UndefinedLabel(_)
-            | Self::DanglingLabel(_)
-            | Self::LabelNotStandalone(_) => self.fmt_label_error(formatter),
+            _ => Ok(()),
         }
     }
-}
 
-impl SourceErrorKind {
     fn fmt_label_error(
         &self,
         formatter: &mut fmt::Formatter<'_>,
@@ -192,40 +232,55 @@ impl SourceErrorKind {
     }
 }
 
-/// An error in one line of assembly source.
+/// An error in one line of assembly source, anchored by a [`Span`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceError {
-    line: usize,
+    span: Span,
     column: usize,
+    source_line: String,
     kind: SourceErrorKind,
 }
 
 impl SourceError {
-    /// The error `kind` at the character boundary `position` of `text`, line
-    /// `line` of the source.
-    pub(super) fn new(
-        line: usize,
-        text: &str,
-        position: usize,
-        kind: SourceErrorKind,
-    ) -> Self {
+    /// Constructs a [`SourceError`] at `span` within `line_text`.
+    #[must_use]
+    pub fn new(span: Span, line_text: &str, kind: SourceErrorKind) -> Self {
+        let prefix_end = span.start.min(line_text.len());
+        let column = line_text
+            .get(..prefix_end)
+            .map_or(prefix_end, |prefix| prefix.chars().count())
+            + 1;
+
         Self {
-            line,
-            column: text[..position].chars().count() + 1,
+            span,
+            column,
+            source_line: line_text.to_owned(),
             kind,
         }
+    }
+
+    /// Source span where the diagnostic applies.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        self.span
     }
 
     /// The 1-based number of the line the error stands in.
     #[must_use]
     pub const fn line(&self) -> usize {
-        self.line
+        self.span.line
     }
 
     /// The 1-based column of the character the error stands at.
     #[must_use]
     pub const fn column(&self) -> usize {
         self.column
+    }
+
+    /// The raw source line text associated with this diagnostic.
+    #[must_use]
+    pub fn source_line(&self) -> &str {
+        &self.source_line
     }
 
     /// What is wrong with the line.
@@ -237,7 +292,11 @@ impl SourceError {
 
 impl fmt::Display for SourceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}:{}: {}", self.line, self.column, self.kind)
+        write!(
+            formatter,
+            "{}:{}: {}",
+            self.span.line, self.column, self.kind
+        )
     }
 }
 

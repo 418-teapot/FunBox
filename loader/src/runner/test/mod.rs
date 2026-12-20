@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use isa::{AddressSpace, asm};
+use isa::AddressSpace;
 use iss::memory::{Memory, MemoryOp};
 use iss::run::{Runner, Writeback};
 

@@ -3,8 +3,8 @@
 use std::fmt;
 
 use isa::{
-    AccessWidth, Condition, Extension, Instruction, Operation, RoundingMode,
-    Type,
+    AccessWidth, CachePolicy, Condition, Extension, Guard, Instruction,
+    MemoryAddr, RegOrImm, RoundingMode, SemanticInst, Type,
 };
 
 use crate::memory::{Memory, MemoryAccess, MemoryError, MemoryOp};
@@ -15,26 +15,6 @@ mod integer;
 
 #[cfg(test)]
 mod test;
-
-/// Field names the operations of the ISA read.
-const TYPE: &str = "type";
-const ROUNDING: &str = "rounding";
-const COND: &str = "cond";
-const SAT: &str = "sat";
-const PD: &str = "pd";
-const RD: &str = "rd";
-const RS: &str = "rs";
-const RS1: &str = "rs1";
-const RS2: &str = "rs2";
-const IMM: &str = "imm";
-const SPACE: &str = "space";
-const WIDTH_FIELD: &str = "width";
-const CACHE: &str = "cache";
-const PRED: &str = "pred";
-const PRED_INV: &str = "pred_inv";
-const BASE: &str = "base";
-const EXT: &str = "ext";
-const OFFSET: &str = "offset";
 
 /// The register write a successfully executed instruction performs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,8 +67,8 @@ pub enum ExecuteError {
     UnsupportedCondition(Condition),
     /// A floating-point instruction carries no rounding mode.
     InvalidRounding(Type),
-    /// The format of the instruction lacks a field its operation reads.
-    MissingField(&'static str),
+    /// The instruction could not be decoded into a valid semantic form.
+    InvalidInstruction,
     /// Effective address computation overflowed 64-bit unsigned address space.
     AddressOverflow {
         /// Base register value.
@@ -127,8 +107,8 @@ impl fmt::Display for ExecuteError {
             Self::InvalidRounding(kind) => {
                 write!(formatter, "invalid rounding mode for {kind:?}")
             }
-            Self::MissingField(name) => {
-                write!(formatter, "the instruction has no {name} field")
+            Self::InvalidInstruction => {
+                write!(formatter, "invalid instruction encoding")
             }
             Self::AddressOverflow { base, offset } => {
                 write!(
@@ -177,160 +157,143 @@ impl std::error::Error for ExecuteError {
 /// # Errors
 ///
 /// Returns [`ExecuteError`] when the instruction cannot be executed (invalid
-/// rounding mode, unsupported type or condition, missing field, address
-/// overflow, or memory error); `regs` and `memory` are left unchanged.
+/// rounding mode, unsupported type or condition, invalid instruction encoding,
+/// address overflow, or memory error); `regs` and `memory` are left unchanged.
 pub fn execute(
     instruction: &Instruction,
     regs: &mut Regs,
     memory: &mut Memory,
 ) -> Result<Effect, ExecuteError> {
-    match instruction.spec().operation {
-        Operation::Add => execute_add(instruction, regs),
-        Operation::Load => execute_load(instruction, regs, memory),
-        Operation::Store => execute_store(instruction, regs, memory),
-        Operation::Cmp => execute_cmp(instruction, regs),
-        Operation::Br => execute_br(instruction, regs),
-        Operation::Exit => Ok(execute_exit()),
+    let semantic = instruction
+        .semantic()
+        .map_err(|_| ExecuteError::InvalidInstruction)?;
+
+    match semantic {
+        SemanticInst::Add {
+            rd,
+            rs1,
+            rhs,
+            ty,
+            rounding,
+            sat,
+        } => execute_add(regs, rd, rs1, rhs, ty, rounding, sat),
+        SemanticInst::Cmp {
+            pd,
+            rs1,
+            rhs,
+            ty,
+            cond,
+        } => execute_cmp(regs, pd, rs1, rhs, ty, cond),
+        SemanticInst::Load {
+            guard,
+            rd,
+            addr,
+            width,
+            ext,
+            cache,
+        } => {
+            if !eval_guard(regs, guard) {
+                return Ok(noop_effect());
+            }
+            execute_load(regs, memory, rd, addr, width, ext, cache)
+        }
+        SemanticInst::Store {
+            guard,
+            addr,
+            rs,
+            width,
+            cache,
+        } => {
+            if !eval_guard(regs, guard) {
+                return Ok(noop_effect());
+            }
+            execute_store(regs, memory, addr, rs, width, cache)
+        }
+        SemanticInst::Br { guard, offset } => {
+            Ok(execute_br(regs, guard, offset))
+        }
+        SemanticInst::Exit => Ok(execute_exit()),
     }
 }
 
 fn execute_add(
-    instruction: &Instruction,
     regs: &mut Regs,
+    rd: u8,
+    rs1: u8,
+    rhs: RegOrImm,
+    ty: Type,
+    rounding: RoundingMode,
+    sat: bool,
 ) -> Result<Effect, ExecuteError> {
-    let kind = instruction
-        .type_of(TYPE)
-        .ok_or(ExecuteError::MissingField(TYPE))?;
-    let rounding = instruction
-        .rounding_of(ROUNDING)
-        .ok_or(ExecuteError::MissingField(ROUNDING))?;
-    let sat = instruction
-        .flag_of(SAT)
-        .ok_or(ExecuteError::MissingField(SAT))?;
-    let rd = instruction
-        .gpr_of(RD)
-        .ok_or(ExecuteError::MissingField(RD))?;
-    let lhs = Operand::Register(
-        regs.read_gpr(
-            instruction
-                .gpr_of(RS1)
-                .ok_or(ExecuteError::MissingField(RS1))?,
-        ),
-    );
-    let rhs = read_rhs(instruction, regs)?;
-    let value = add(kind, rounding, lhs, rhs, sat)?;
+    let lhs = Operand::Register(regs.read_gpr(usize::from(rs1)));
+    let rhs_op = read_rhs(rhs, regs);
+    let value = add(ty, rounding, lhs, rhs_op, sat)?;
 
     Ok(Effect {
-        writeback: write_gpr_effect(regs, rd, value),
+        writeback: write_gpr_effect(regs, usize::from(rd), value),
         memory: None,
         control: ControlFlow::Next,
     })
 }
 
 fn execute_cmp(
-    instruction: &Instruction,
     regs: &mut Regs,
+    pd: u8,
+    rs1: u8,
+    rhs: RegOrImm,
+    ty: Type,
+    cond: Condition,
 ) -> Result<Effect, ExecuteError> {
-    let kind = instruction
-        .type_of(TYPE)
-        .ok_or(ExecuteError::MissingField(TYPE))?;
-    let cond = instruction
-        .condition_of(COND)
-        .ok_or(ExecuteError::MissingField(COND))?;
-    let pd = instruction
-        .predicate_of(PD)
-        .ok_or(ExecuteError::MissingField(PD))?;
-    let lhs = Operand::Register(
-        regs.read_gpr(
-            instruction
-                .gpr_of(RS1)
-                .ok_or(ExecuteError::MissingField(RS1))?,
-        ),
-    );
-    let rhs = read_rhs(instruction, regs)?;
-    let result = cmp(kind, cond, lhs, rhs)?;
+    let lhs = Operand::Register(regs.read_gpr(usize::from(rs1)));
+    let rhs_op = read_rhs(rhs, regs);
+    let result = cmp(ty, cond, lhs, rhs_op)?;
 
     Ok(Effect {
-        writeback: write_predicate_effect(regs, pd, result),
+        writeback: write_predicate_effect(regs, usize::from(pd), result),
         memory: None,
         control: ControlFlow::Next,
     })
 }
 
-fn read_rhs(
-    instruction: &Instruction,
-    regs: &Regs,
-) -> Result<Operand, ExecuteError> {
-    instruction.gpr_of(RS2).map_or_else(
-        || {
-            instruction
-                .immediate_of(IMM)
-                .map(Operand::Immediate)
-                .ok_or(ExecuteError::MissingField(RS2))
-        },
-        |rs2| Ok(Operand::Register(regs.read_gpr(rs2))),
-    )
+fn read_rhs(rhs: RegOrImm, regs: &Regs) -> Operand {
+    match rhs {
+        RegOrImm::Reg(rs2) => {
+            Operand::Register(regs.read_gpr(usize::from(rs2)))
+        }
+        RegOrImm::Imm(imm) => Operand::Immediate(imm),
+    }
 }
 
-fn read_guard_predicate(
-    instruction: &Instruction,
-    regs: &Regs,
-) -> Result<bool, ExecuteError> {
-    let pred = instruction
-        .predicate_of(PRED)
-        .ok_or(ExecuteError::MissingField(PRED))?;
-    let pred_inv = instruction
-        .flag_of(PRED_INV)
-        .ok_or(ExecuteError::MissingField(PRED_INV))?;
+fn eval_guard(regs: &Regs, guard: Guard) -> bool {
+    regs.read_predicate(usize::from(guard.pred)) ^ guard.inverted
+}
 
-    Ok(regs.read_predicate(pred) ^ pred_inv)
+const fn noop_effect() -> Effect {
+    Effect {
+        writeback: None,
+        memory: None,
+        control: ControlFlow::Next,
+    }
 }
 
 fn execute_load(
-    instruction: &Instruction,
     regs: &mut Regs,
     memory: &Memory,
+    rd: u8,
+    addr: MemoryAddr,
+    width: AccessWidth,
+    ext: Extension,
+    cache: CachePolicy,
 ) -> Result<Effect, ExecuteError> {
-    if !read_guard_predicate(instruction, regs)? {
-        return Ok(Effect {
-            writeback: None,
-            memory: None,
-            control: ControlFlow::Next,
-        });
-    }
-
-    let space = instruction
-        .space_of(SPACE)
-        .ok_or(ExecuteError::MissingField(SPACE))?;
-    let width = instruction
-        .width_of(WIDTH_FIELD)
-        .ok_or(ExecuteError::MissingField(WIDTH_FIELD))?;
-    let cache = instruction
-        .cache_of(CACHE)
-        .ok_or(ExecuteError::MissingField(CACHE))?;
-    let rd = instruction
-        .gpr_of(RD)
-        .ok_or(ExecuteError::MissingField(RD))?;
-    let base_reg = instruction
-        .gpr_of(BASE)
-        .ok_or(ExecuteError::MissingField(BASE))?;
-    let ext = instruction
-        .extension_of(EXT)
-        .ok_or(ExecuteError::MissingField(EXT))?;
-    let offset = instruction
-        .offset_of(OFFSET)
-        .ok_or(ExecuteError::MissingField(OFFSET))?;
-
-    let address = effective_address(regs, base_reg, offset)?;
-
-    let raw = memory.read(space, address, width)?;
+    let address = effective_address(regs, addr)?;
+    let raw = memory.read(addr.space, address, width)?;
     let widened = widen(raw, width, ext);
 
     Ok(Effect {
-        writeback: write_gpr_effect(regs, rd, widened),
+        writeback: write_gpr_effect(regs, usize::from(rd), widened),
         memory: Some(MemoryAccess {
             op: MemoryOp::Read,
-            space,
+            space: addr.space,
             address,
             width,
             value: raw,
@@ -341,47 +304,23 @@ fn execute_load(
 }
 
 fn execute_store(
-    instruction: &Instruction,
     regs: &Regs,
     memory: &mut Memory,
+    addr: MemoryAddr,
+    rs: u8,
+    width: AccessWidth,
+    cache: CachePolicy,
 ) -> Result<Effect, ExecuteError> {
-    if !read_guard_predicate(instruction, regs)? {
-        return Ok(Effect {
-            writeback: None,
-            memory: None,
-            control: ControlFlow::Next,
-        });
-    }
+    let address = effective_address(regs, addr)?;
+    let value = truncate(regs.read_gpr(usize::from(rs)), width);
 
-    let space = instruction
-        .space_of(SPACE)
-        .ok_or(ExecuteError::MissingField(SPACE))?;
-    let width = instruction
-        .width_of(WIDTH_FIELD)
-        .ok_or(ExecuteError::MissingField(WIDTH_FIELD))?;
-    let cache = instruction
-        .cache_of(CACHE)
-        .ok_or(ExecuteError::MissingField(CACHE))?;
-    let base_reg = instruction
-        .gpr_of(BASE)
-        .ok_or(ExecuteError::MissingField(BASE))?;
-    let rs = instruction
-        .gpr_of(RS)
-        .ok_or(ExecuteError::MissingField(RS))?;
-    let offset = instruction
-        .offset_of(OFFSET)
-        .ok_or(ExecuteError::MissingField(OFFSET))?;
-
-    let address = effective_address(regs, base_reg, offset)?;
-    let value = truncate(regs.read_gpr(rs), width);
-
-    memory.write(space, address, width, value)?;
+    memory.write(addr.space, address, width, value)?;
 
     Ok(Effect {
         writeback: None,
         memory: Some(MemoryAccess {
             op: MemoryOp::Write,
-            space,
+            space: addr.space,
             address,
             width,
             value,
@@ -391,24 +330,18 @@ fn execute_store(
     })
 }
 
-fn execute_br(
-    instruction: &Instruction,
-    regs: &Regs,
-) -> Result<Effect, ExecuteError> {
-    let offset = instruction
-        .offset_of(OFFSET)
-        .ok_or(ExecuteError::MissingField(OFFSET))?;
-    let control = if read_guard_predicate(instruction, regs)? {
+fn execute_br(regs: &Regs, guard: Guard, offset: i32) -> Effect {
+    let control = if eval_guard(regs, guard) {
         ControlFlow::Branch(offset)
     } else {
         ControlFlow::Next
     };
 
-    Ok(Effect {
+    Effect {
         writeback: None,
         memory: None,
         control,
-    })
+    }
 }
 
 const fn execute_exit() -> Effect {
@@ -421,13 +354,16 @@ const fn execute_exit() -> Effect {
 
 fn effective_address(
     regs: &Regs,
-    base_reg: usize,
-    offset: i32,
+    addr: MemoryAddr,
 ) -> Result<u64, ExecuteError> {
-    let base = regs.read_gpr(base_reg);
+    let base = regs.read_gpr(usize::from(addr.base));
 
-    base.checked_add_signed(i64::from(offset))
-        .ok_or(ExecuteError::AddressOverflow { base, offset })
+    base.checked_add_signed(i64::from(addr.offset)).ok_or(
+        ExecuteError::AddressOverflow {
+            base,
+            offset: addr.offset,
+        },
+    )
 }
 
 const fn truncate(value: u64, width: AccessWidth) -> u64 {

@@ -2,6 +2,7 @@ mod cmp;
 mod control;
 mod format;
 mod load;
+mod semantic;
 mod spec;
 mod store;
 
@@ -13,10 +14,10 @@ use crate::test_utils::{
     LoadFields, StoreFields, add, add_imm, br, exit, load, store,
 };
 use crate::{
-    AccessWidth, AddressSpace, CachePolicy, Condition, Error, Extension,
-    FieldKind, FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS, Instruction,
-    InstructionSpec, Operation, PREDICATE_COUNT, PREDICATE_TRUE, RoundingMode,
-    Type, Value, decode,
+    AccessWidth, AddressSpace, CachePolicy, Category, Condition, Error,
+    Extension, FieldKind, FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS,
+    Instruction, InstructionSpec, Operation, PREDICATE_COUNT, PREDICATE_TRUE,
+    RoundingMode, SlotSpec, SyntaxSpec, Type, Value, decode,
 };
 
 fn set_field(word: u64, field: &FieldSpec, value: u64) -> u64 {
@@ -401,7 +402,13 @@ fn the_builder_refuses_to_set_a_field_twice() -> TestResult {
 /// the builder.
 static NARROW: FormatSpec = FormatSpec {
     name: "Narrow",
-    assembly: "{name} {imm}",
+    syntax: SyntaxSpec {
+        guard: None,
+        lhs: &[],
+        modifiers: &[],
+        operands: &[SlotSpec::Field("imm")],
+        suffix: None,
+    },
     fields: &[
         FieldSpec {
             name: "opcode",
@@ -423,6 +430,8 @@ static NARROW: FormatSpec = FormatSpec {
 static NARROW_OP: InstructionSpec = InstructionSpec {
     id: "Narrow",
     name: "narrow",
+    summary: "Synthetic narrow immediate instruction for format testing.",
+    category: Category::Arithmetic,
     operation: Operation::Add,
     format: &NARROW,
     opcode: 0x7e,

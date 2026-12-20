@@ -1,15 +1,16 @@
-use crate::asm::{self, SourceErrorKind as Kind};
-use crate::test::{TestResult, assert_error};
-use crate::test_utils::{add_imm, br, exit};
-use crate::{PREDICATE_TRUE, RoundingMode, Type};
+use isa::test_utils::{add_imm, br, exit};
+use isa::{Instruction, PREDICATE_TRUE, RoundingMode, Type};
+
+use super::{TestResult, assert_error};
+use crate::{SourceErrorKind as Kind, assemble, disassemble, text};
 
 #[test]
 fn exit_assembles_and_disassembles() -> TestResult {
-    let insts = asm::assemble("exit\n")?;
+    let insts = assemble("exit\n")?;
     assert_eq!(insts.len(), 1);
     assert_eq!(insts[0].word(), 0x0400_0000_0000_0000);
-    assert_eq!(asm::text(&insts[0]), "exit");
-    assert_eq!(asm::disassemble(&insts), "exit\n");
+    assert_eq!(text(&insts[0]), "exit");
+    assert_eq!(disassemble(&insts), "exit\n");
     Ok(())
 }
 
@@ -48,7 +49,7 @@ fn br_text_formats_signed_instruction_offsets_and_predicates() -> TestResult {
         (br(1, false, 8_388_607)?, "@p1 br +8388607"),
     ];
     for (inst, expected) in cases {
-        assert_eq!(asm::text(&inst), expected);
+        assert_eq!(text(&inst), expected);
     }
     Ok(())
 }
@@ -70,7 +71,7 @@ fn two_pass_assembler_resolves_forward_backward_self_and_aliased_labels()
 ^done:
     exit
 ";
-    let insts = asm::assemble(source)?;
+    let insts = assemble(source)?;
     assert_eq!(insts.len(), 8);
     assert_eq!(insts[3].offset_of("offset"), Some(-2));
     assert_eq!(insts[3].predicate_of("pred"), Some(0));
@@ -79,15 +80,15 @@ fn two_pass_assembler_resolves_forward_backward_self_and_aliased_labels()
     assert_eq!(insts[4].predicate_of("pred"), Some(PREDICATE_TRUE));
     assert_eq!(insts[4].flag_of("pred_inv"), Some(true));
     assert_eq!(insts[5].offset_of("offset"), Some(2));
-    assert_eq!(asm::text(&insts[3]), "@p0 br -2");
-    assert_eq!(asm::text(&insts[4]), "@!pt br -3");
-    assert_eq!(asm::text(&insts[5]), "br +2");
-    assert_eq!(asm::text(&insts[7]), "exit");
+    assert_eq!(text(&insts[3]), "@p0 br -2");
+    assert_eq!(text(&insts[4]), "@!pt br -3");
+    assert_eq!(text(&insts[5]), "br +2");
+    assert_eq!(text(&insts[7]), "exit");
 
-    let self_loop = asm::assemble("^spin:\n  @!p1 br ^spin\n")?;
+    let self_loop = assemble("^spin:\n  @!p1 br ^spin\n")?;
     assert_eq!(self_loop.len(), 1);
     assert_eq!(self_loop[0].offset_of("offset"), Some(0));
-    assert_eq!(asm::text(&self_loop[0]), "@!p1 br 0");
+    assert_eq!(text(&self_loop[0]), "@!p1 br 0");
 
     Ok(())
 }
@@ -97,15 +98,15 @@ fn disassemble_emits_bb_labels_in_ascending_order_and_round_trips() -> TestResul
 {
     let insts = vec![
         add_imm(Type::U64, RoundingMode::None, false, 1, 0, 0)?,
-        br(PREDICATE_TRUE, false, 2)?, // target 3
+        br(PREDICATE_TRUE, false, 2)?,
         add_imm(Type::U64, RoundingMode::None, false, 2, 0, 1)?,
-        br(0, true, -2)?,  // target 1
-        br(0, false, -1)?, // target 3
+        br(0, true, -2)?,
+        br(0, false, -1)?,
         exit()?,
     ];
-    let text = asm::disassemble(&insts);
+    let out = disassemble(&insts);
     assert_eq!(
-        text,
+        out,
         "\
 r1 = add r0, 0x00000000 : u64
 ^bb0:
@@ -118,11 +119,10 @@ exit
 "
     );
 
-    let reassembled = asm::assemble(&text)?;
-    let orig_words: Vec<u64> =
-        insts.iter().map(crate::Instruction::word).collect();
+    let reassembled = assemble(&out)?;
+    let orig_words: Vec<u64> = insts.iter().map(Instruction::word).collect();
     let re_words: Vec<u64> =
-        reassembled.iter().map(crate::Instruction::word).collect();
+        reassembled.iter().map(Instruction::word).collect();
     assert_eq!(re_words, orig_words);
     Ok(())
 }
@@ -134,9 +134,9 @@ fn disassemble_falls_back_for_out_of_range_branch_targets() -> TestResult {
         br(0, true, 5)?,
         br(1, false, 0)?,
     ];
-    let text = asm::disassemble(&insts);
+    let out = disassemble(&insts);
     assert_eq!(
-        text,
+        out,
         "\
 br -1
 @!p0 br +5
@@ -191,12 +191,7 @@ fn label_and_branch_errors_report_exact_line_and_column() -> TestResult {
             3,
             Kind::UnknownModifier(".sat".to_owned()),
         ),
-        (
-            "br ^a extra\n^a:\nexit",
-            1,
-            7,
-            Kind::TrailingText("extra".to_owned()),
-        ),
+        ("br ^a extra\n^a:\nexit", 1, 7, Kind::MissingComma),
     ];
 
     for (source, line, col, kind) in cases {

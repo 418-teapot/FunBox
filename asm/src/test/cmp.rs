@@ -1,6 +1,7 @@
-use crate::asm::{self, SourceErrorKind as Kind};
-use crate::test::{TestResult, assert_error};
-use crate::{Condition, Instruction, PREDICATE_TRUE, Type, Value};
+use isa::{Condition, Instruction, PREDICATE_TRUE, Type, Value};
+
+use super::{TestResult, assert_error};
+use crate::{SourceErrorKind as Kind, assemble, disassemble, text};
 
 #[test]
 fn documented_cmps_round_trip() -> TestResult {
@@ -17,12 +18,12 @@ fn documented_cmps_round_trip() -> TestResult {
         ),
     ];
 
-    for (text, word) in cases {
-        let instructions = asm::assemble(text)?;
+    for (src, word) in cases {
+        let instructions = assemble(src)?;
         assert_eq!(instructions.len(), 1);
-        assert_eq!(instructions[0].word(), word, "word of {text:?}");
-        assert_eq!(asm::text(&instructions[0]), text);
-        assert_eq!(asm::disassemble(&instructions), format!("{text}\n"));
+        assert_eq!(instructions[0].word(), word, "word of {src:?}");
+        assert_eq!(text(&instructions[0]), src);
+        assert_eq!(disassemble(&instructions), format!("{src}\n"));
     }
 
     Ok(())
@@ -51,15 +52,15 @@ fn integer_and_float_cmp_types_and_conditions_round_trip() -> TestResult {
     let assert_cmp_round_trip =
         |ty: Type, cond: Condition, name: &str| -> TestResult {
             let reg_text = format!("p1 = cmp.{name} r2, r3 : {}", ty.name());
-            let reg_inst = asm::assemble(&reg_text)?;
+            let reg_inst = assemble(&reg_text)?;
             assert_eq!(reg_inst[0].condition_of("cond"), Some(cond));
-            assert_eq!(asm::text(&reg_inst[0]), reg_text);
+            assert_eq!(text(&reg_inst[0]), reg_text);
 
             let imm_text =
                 format!("p2 = cmp.{name} r4, 0x00000007 : {}", ty.name());
-            let imm_inst = asm::assemble(&imm_text)?;
+            let imm_inst = assemble(&imm_text)?;
             assert_eq!(imm_inst[0].condition_of("cond"), Some(cond));
-            assert_eq!(asm::text(&imm_inst[0]), imm_text);
+            assert_eq!(text(&imm_inst[0]), imm_text);
             Ok(())
         };
 
@@ -125,12 +126,17 @@ fn cmp_cross_validation_errors_report_exact_column() -> TestResult {
         (
             "p0 = cmp. r1, r2 : u64",
             10,
-            Kind::Expected("a condition".to_owned()),
+            Kind::Expected("a modifier".to_owned()),
         ),
         (
             "p0 = cmp r1, r2 : u64",
             9,
             Kind::Expected("\".\"".to_owned()),
+        ),
+        (
+            "p0 = cmp.eq.ne r1, r2 : u64",
+            12,
+            Kind::DuplicateModifier(".ne".to_owned()),
         ),
         (
             "@p1 p0 = cmp.eq r1, r2 : u64",
@@ -154,7 +160,7 @@ fn cmp_cross_validation_errors_report_exact_column() -> TestResult {
 #[test]
 fn raw_invalid_int_condition_or_bool_disassembles_without_panic() -> TestResult
 {
-    let spec = crate::find("cmp").next().ok_or("missing cmp spec")?;
+    let spec = isa::find("cmp").next().ok_or("missing cmp spec")?;
 
     for (ty, cond, expected) in [
         (Type::U64, Condition::False, "p0 = cmp.false r1, r2 : u64"),
@@ -172,8 +178,8 @@ fn raw_invalid_int_condition_or_bool_disassembles_without_panic() -> TestResult
             .build()?
             .word();
 
-        let decoded: Instruction = crate::decode(word)?;
-        assert_eq!(asm::text(&decoded), expected);
+        let decoded: Instruction = isa::decode(word)?;
+        assert_eq!(text(&decoded), expected);
     }
 
     let pt_word = spec
@@ -185,10 +191,7 @@ fn raw_invalid_int_condition_or_bool_disassembles_without_panic() -> TestResult
         .set("rs2", Value::Gpr(2))?
         .build()?
         .word();
-    assert_eq!(
-        asm::text(&crate::decode(pt_word)?),
-        "pt = cmp.eq r1, r2 : u64"
-    );
+    assert_eq!(text(&isa::decode(pt_word)?), "pt = cmp.eq r1, r2 : u64");
 
     Ok(())
 }

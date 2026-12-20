@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use isa::bytecode::WIDTH as INSTR_BYTES;
 use isa::{
-    AccessWidth, AddressSpace, CachePolicy, Instruction, PREDICATE_TRUE, asm,
+    AccessWidth, AddressSpace, CachePolicy, Instruction, PREDICATE_TRUE,
 };
 use iss::memory::{Memory, MemoryAccess, MemoryOp};
 use iss::regs::{GPR_COUNT, PREDICATE_COUNT};

@@ -1,8 +1,5 @@
 //! Diagnostic expectation parser and matcher for `--verify-diagnostics`.
 
-#[cfg(test)]
-mod test;
-
 const DIRECTIVE: &str = "expected-error";
 
 /// One parsed `# expected-error` expectation from an assembly source file.

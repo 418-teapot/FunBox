@@ -1,73 +1,12 @@
 //! Fixtures and helpers the ISA tests share.
 
-use crate::asm::SourceErrorKind as Kind;
-use crate::test_utils::build;
 use crate::{
-    FieldKind, FieldSpec, FormatSpec, Instruction, InstructionSpec, Operation,
-    RoundingMode, Type, Value,
+    Category, FieldKind, FieldSpec, FormatSpec, InstructionSpec, Operation,
+    SlotSpec, SyntaxSpec,
 };
 
 /// What a test returns.
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-/// Which operand form of `add` a test fixture builds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AddForm {
-    /// The two-register form (`rs1`, `rs2`).
-    Register,
-    /// The register-immediate form (`rs1`, `imm`).
-    Immediate,
-}
-
-/// Builds an `add` instruction of `form` with the given type, rounding mode
-/// and flag.
-pub fn sample(
-    form: AddForm,
-    kind: Type,
-    rounding: RoundingMode,
-    sat: bool,
-) -> Result<Instruction, Box<dyn std::error::Error>> {
-    let operand = match form {
-        AddForm::Register => ("rs2", Value::Gpr(42)),
-        AddForm::Immediate => ("imm", Value::Immediate(0xdead_beef)),
-    };
-
-    build(
-        "add",
-        &[
-            ("type", Value::Type(kind)),
-            ("rounding", Value::Rounding(rounding)),
-            ("sat", Value::Flag(sat)),
-            ("rd", Value::Gpr(63)),
-            ("rs1", Value::Gpr(17)),
-            operand,
-        ],
-    )
-}
-
-/// Asserts that `source` fails to assemble, with the error at `line` and
-/// `column`.
-pub fn assert_error(
-    source: &str,
-    line: usize,
-    column: usize,
-    kind: &Kind,
-) -> TestResult {
-    let error = crate::asm::assemble(source).err().ok_or_else(
-        || -> Box<dyn std::error::Error> {
-            format!("{source:?} assembled").into()
-        },
-    )?;
-
-    assert_eq!(
-        (error.line(), error.column()),
-        (line, column),
-        "the place of the error of {source:?}: {error}"
-    );
-    assert_eq!(error.kind(), kind, "the error of {source:?}");
-
-    Ok(())
-}
 
 /// The unique instruction the ISA must define under `name`.
 pub fn spec(
@@ -92,7 +31,13 @@ pub fn spec(
 /// carries yet: `predicated {pd}, {rs1}`.
 pub static PREDICATED: FormatSpec = FormatSpec {
     name: "Predicated",
-    assembly: "{name} {pd}, {rs1}",
+    syntax: SyntaxSpec {
+        guard: None,
+        lhs: &[],
+        modifiers: &[],
+        operands: &[SlotSpec::Field("pd"), SlotSpec::Field("rs1")],
+        suffix: None,
+    },
     fields: &[
         FieldSpec {
             name: "opcode",
@@ -127,6 +72,8 @@ pub static PREDICATED: FormatSpec = FormatSpec {
 pub static PREDICATED_OP: InstructionSpec = InstructionSpec {
     id: "Predicated",
     name: "predicated",
+    summary: "Synthetic predicate-operand instruction for encoding tests.",
+    category: Category::Comparison,
     operation: Operation::Add,
     format: &PREDICATED,
     opcode: 0x7d,

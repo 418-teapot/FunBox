@@ -1,5 +1,7 @@
-use super::{ExpectedDiagnostic, parse_expectations, verify_diagnostics};
-use crate::test::TestResult;
+use super::TestResult;
+use crate::verify::{
+    ExpectedDiagnostic, parse_expectations, verify_diagnostics,
+};
 
 #[test]
 fn parses_expectations_with_inline_and_relative_offsets() -> TestResult {
@@ -94,7 +96,6 @@ bad2 # expected-error {{unknown instruction}}
         ],
     )?;
 
-    // Wrong line must fail.
     assert!(
         verify_diagnostics(
             &expected,
@@ -106,7 +107,6 @@ bad2 # expected-error {{unknown instruction}}
         .is_err()
     );
 
-    // Wrong message must fail.
     assert!(
         verify_diagnostics(
             &expected,
@@ -118,10 +118,8 @@ bad2 # expected-error {{unknown instruction}}
         .is_err()
     );
 
-    // Empty actual diagnostics (unexpected success) must fail.
     assert!(verify_diagnostics(&expected, &[]).is_err());
 
-    // Unexpected extra diagnostic must fail.
     assert!(
         verify_diagnostics(
             &expected,
@@ -134,7 +132,6 @@ bad2 # expected-error {{unknown instruction}}
         .is_err()
     );
 
-    // Duplicate expectation requires two distinct matching diagnostics.
     let dup = parse_expectations(
         "# expected-error {{boom}}\n# expected-error@-1 {{boom}}\n",
     )?;

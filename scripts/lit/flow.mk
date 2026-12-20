@@ -3,7 +3,7 @@ LIT ?= lit
 FILECHECK ?= FileCheck
 NOT ?= not
 
-LIT_SUITES := isa/tests iss/tests emu/tests
+LIT_SUITES := asm/tests iss/tests emu/tests
 
 .PHONY: lit-test lit-check lit-clean
 

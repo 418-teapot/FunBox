@@ -7,18 +7,6 @@ description = "Static definition of the FunBox instruction set"
 publish = false
 
 [[bin]]
-name = "fun-as"
-path = "src/bin/fun-as.rs"
-test = false
-bench = false
-
-[[bin]]
-name = "fun-disasm"
-path = "src/bin/fun-disasm.rs"
-test = false
-bench = false
-
-[[bin]]
 name = "fun-isa-scala"
 path = "src/bin/fun-isa-scala.rs"
 test = false

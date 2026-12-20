@@ -1,93 +1,67 @@
 use crate::instruction::format::fits;
 use crate::test::{TestResult, spec};
-use crate::{ElementKind, FieldKind, FieldSpec, INSTRUCTIONS, InstructionSpec};
+use crate::{
+    Category, ElementKind, FieldKind, FieldSpec, INSTRUCTIONS, InstructionSpec,
+    SlotSpec,
+};
 
 const GPR_WIDTH: u32 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SyntaxToken {
-    Literal(&'static str),
-    Blank,
-    Name,
+enum SignatureSlot {
     Field(FieldKind),
     Element(ElementKind),
 }
 
-fn push_literal_tokens(tokens: &mut Vec<SyntaxToken>, text: &'static str) {
-    let mut start = 0;
-    let mut blank = None;
-
-    for (index, character) in text.char_indices() {
-        let is_blank = character.is_whitespace();
-
-        if blank.is_some_and(|previous| previous != is_blank) {
-            if blank == Some(true) {
-                tokens.push(SyntaxToken::Blank);
-            } else {
-                tokens.push(SyntaxToken::Literal(&text[start..index]));
-            }
-            start = index;
-        }
-
-        blank = Some(is_blank);
-    }
-
-    if let Some(is_blank) = blank {
-        if is_blank {
-            tokens.push(SyntaxToken::Blank);
-        } else {
-            tokens.push(SyntaxToken::Literal(&text[start..]));
-        }
-    }
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AssemblySignature {
+    lhs: Vec<SignatureSlot>,
+    modifiers: Vec<(FieldKind, bool)>,
+    operands: Vec<SignatureSlot>,
+    suffix: Option<SignatureSlot>,
 }
 
-fn assembly_signature(spec: &InstructionSpec) -> Vec<SyntaxToken> {
-    let mut tokens = Vec::new();
-    let mut rest = spec.format.assembly;
-
-    while let Some((before, after)) = rest.split_once('{') {
-        push_literal_tokens(&mut tokens, before);
-
-        let Some((label, tail)) = after.split_once('}') else {
-            break;
-        };
-
-        if label == "name" {
-            tokens.push(SyntaxToken::Name);
-        } else if let Some(element) = spec
+fn slot_kind(spec: &InstructionSpec, slot: SlotSpec) -> Option<SignatureSlot> {
+    match slot {
+        SlotSpec::Field(name) => {
+            spec.field(name).map(|f| SignatureSlot::Field(f.kind))
+        }
+        SlotSpec::Element(label) => spec
             .format
             .elements
             .iter()
-            .find(|element| element.label == label)
-        {
-            tokens.push(SyntaxToken::Element(element.kind));
-        } else if let Some(field) = spec.field(label) {
-            tokens.push(SyntaxToken::Field(field.kind));
-        }
-
-        rest = tail;
+            .find(|el| el.label == label)
+            .map(|el| SignatureSlot::Element(el.kind)),
     }
-
-    push_literal_tokens(&mut tokens, rest);
-
-    // Strip only the optional leading `@{pred} ` prefix so an omitted
-    // predicate cannot mask an ambiguity, while keeping the LHS and `=`.
-    if matches!(
-        tokens.as_slice(),
-        [
-            SyntaxToken::Literal("@"),
-            SyntaxToken::Field(FieldKind::Predicate),
-            SyntaxToken::Blank,
-            ..
-        ]
-    ) {
-        tokens.drain(..3);
-    }
-
-    tokens
 }
 
-/// The name, width and kind the ISA must state for one field.
+fn assembly_signature(spec: &InstructionSpec) -> AssemblySignature {
+    let syntax = spec.format.syntax;
+    let lhs = syntax
+        .lhs
+        .iter()
+        .filter_map(|slot| slot_kind(spec, *slot))
+        .collect();
+    let modifiers = syntax
+        .modifiers
+        .iter()
+        .filter_map(|m| spec.field(m.field).map(|f| (f.kind, m.required)))
+        .collect();
+    let operands = syntax
+        .operands
+        .iter()
+        .filter_map(|slot| slot_kind(spec, *slot))
+        .collect();
+    let suffix = syntax.suffix.and_then(|slot| slot_kind(spec, slot));
+
+    AssemblySignature {
+        lhs,
+        modifiers,
+        operands,
+        suffix,
+    }
+}
+
 type Expected = (&'static str, u32, FieldKind);
 
 fn assert_layout(spec_name: &str, actual: &[FieldSpec], expected: &[Expected]) {
@@ -104,6 +78,8 @@ fn every_instruction_binds_one_opcode_and_stands_alone() -> TestResult {
     assert!(!INSTRUCTIONS.is_empty(), "the ISA has no instruction");
 
     for spec in INSTRUCTIONS.iter().copied() {
+        assert!(!spec.summary.is_empty(), "{} has empty summary", spec.id);
+
         let opcodes: Vec<&FieldSpec> = spec
             .format
             .fields
@@ -362,20 +338,43 @@ fn the_isa_holds_the_documented_instructions() {
 }
 
 #[test]
-fn assembly_signatures_cover_lhs_and_punctuation() -> TestResult {
+fn assembly_signatures_cover_lhs_and_doc_metadata() -> TestResult {
     let load = spec("load")?;
     let store = spec("store")?;
+    let br = spec("br")?;
+    let exit = spec("exit")?;
     let load_sig = assembly_signature(load);
     let store_sig = assembly_signature(store);
 
-    assert!(load_sig.contains(&SyntaxToken::Literal("=")));
-    assert!(load_sig.contains(&SyntaxToken::Literal(":")));
-    assert_eq!(load_sig[0], SyntaxToken::Field(FieldKind::Gpr));
+    assert_eq!(load_sig.lhs, vec![SignatureSlot::Field(FieldKind::Gpr)]);
     assert!(matches!(
-        store_sig[0],
-        SyntaxToken::Element(ElementKind::Address { .. })
+        store_sig.lhs.as_slice(),
+        [SignatureSlot::Element(ElementKind::Address { .. })]
     ));
     assert_ne!(load_sig, store_sig);
+
+    assert_eq!(load.category, Category::Memory);
+    assert_eq!(br.category, Category::Control);
+    assert_eq!(
+        load.format.syntax.render_signature(load.name),
+        "[@[!]{pred}] {rd} = load[.{cache}] {address} : {access_type}"
+    );
+    assert_eq!(
+        store.format.syntax.render_signature(store.name),
+        "[@[!]{pred}] {address} = store[.{cache}] {rs} : {type}"
+    );
+    assert_eq!(
+        br.format.syntax.render_signature(br.name),
+        "[@[!]{pred}] br {offset}"
+    );
+    assert_eq!(exit.format.syntax.render_signature(exit.name), "exit");
+
+    for spec in crate::find("add") {
+        assert_eq!(spec.category, Category::Arithmetic);
+    }
+    for spec in crate::find("cmp") {
+        assert_eq!(spec.category, Category::Comparison);
+    }
 
     Ok(())
 }

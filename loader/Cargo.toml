@@ -13,6 +13,7 @@ test = false
 bench = false
 
 [dependencies]
+asm = { path = "../asm" }
 isa = { path = "../isa" }
 iss = { path = "../iss" }
 serialport = { version = "4", default-features = false }
