@@ -219,7 +219,8 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
             ("pred", 3, FieldKind::Predicate),
             ("rd", GPR_WIDTH, FieldKind::Gpr),
             ("base", GPR_WIDTH, FieldKind::Gpr),
-            ("reserved", 7, FieldKind::Reserved),
+            ("reserved", 6, FieldKind::Reserved),
+            ("pred_inv", 1, FieldKind::Bool),
             ("ext", 1, FieldKind::Extension),
             ("offset", 24, FieldKind::Offset),
         ],
@@ -236,7 +237,8 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
             ("reserved0", 6, FieldKind::Reserved),
             ("base", GPR_WIDTH, FieldKind::Gpr),
             ("rs", GPR_WIDTH, FieldKind::Gpr),
-            ("reserved1", 2, FieldKind::Reserved),
+            ("pred_inv", 1, FieldKind::Bool),
+            ("reserved1", 1, FieldKind::Reserved),
             ("offset", 24, FieldKind::Offset),
         ],
     );
@@ -256,6 +258,43 @@ fn the_instructions_match_the_documented_layout() -> TestResult {
     assert_eq!(
         (store.mask(), store.pattern()),
         (0xff80_0000_0000_0000, 0x0200_0000_0000_0000)
+    );
+
+    Ok(())
+}
+
+#[test]
+fn control_instructions_match_the_documented_layout() -> TestResult {
+    let br = spec("br")?;
+    let exit = spec("exit")?;
+    assert_layout(
+        br.name,
+        br.format.fields,
+        &[
+            ("opcode", 9, FieldKind::Opcode),
+            ("reserved0", 8, FieldKind::Reserved),
+            ("pred", 3, FieldKind::Predicate),
+            ("reserved1", 18, FieldKind::Reserved),
+            ("pred_inv", 1, FieldKind::Bool),
+            ("reserved2", 1, FieldKind::Reserved),
+            ("offset", 24, FieldKind::Offset),
+        ],
+    );
+    assert_layout(
+        exit.name,
+        exit.format.fields,
+        &[
+            ("opcode", 9, FieldKind::Opcode),
+            ("reserved", 55, FieldKind::Reserved),
+        ],
+    );
+    assert_eq!(
+        (br.mask(), br.pattern()),
+        (0xff80_0000_0000_0000, 0x0380_0000_0000_0000)
+    );
+    assert_eq!(
+        (exit.mask(), exit.pattern()),
+        (0xff80_0000_0000_0000, 0x0400_0000_0000_0000)
     );
 
     Ok(())
@@ -317,7 +356,7 @@ fn the_isa_holds_the_documented_instructions() {
 
     assert_eq!(
         names,
-        ["add", "add", "load", "store", "cmp", "cmp"],
+        ["add", "add", "load", "store", "cmp", "cmp", "br", "exit"],
         "the instructions of the ISA"
     );
 }

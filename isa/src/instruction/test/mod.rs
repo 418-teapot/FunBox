@@ -1,4 +1,5 @@
 mod cmp;
+mod control;
 mod format;
 mod load;
 mod spec;
@@ -8,7 +9,9 @@ use super::format::width_mask;
 use crate::instruction::spec::{ADD_RI, ADD_RR};
 use crate::test::PREDICATED_OP;
 use crate::test::TestResult;
-use crate::test_utils::{LoadFields, StoreFields, add, add_imm, load, store};
+use crate::test_utils::{
+    LoadFields, StoreFields, add, add_imm, br, exit, load, store,
+};
 use crate::{
     AccessWidth, AddressSpace, CachePolicy, Condition, Error, Extension,
     FieldKind, FieldSpec, FormatSpec, GPR_COUNT, INSTRUCTIONS, Instruction,
@@ -203,6 +206,7 @@ fn unmapped_field_values_do_not_decode() -> TestResult {
             width: AccessWidth::W32,
             cache: CachePolicy::Ca,
             pred: PREDICATE_TRUE,
+            pred_inv: false,
             rd: 1,
             base: 2,
             ext: Extension::Sign,
@@ -213,10 +217,13 @@ fn unmapped_field_values_do_not_decode() -> TestResult {
             width: AccessWidth::W32,
             cache: CachePolicy::Wb,
             pred: PREDICATE_TRUE,
+            pred_inv: false,
             base: 2,
             rs: 1,
             offset: 4,
         })?,
+        br(PREDICATE_TRUE, true, -3)?,
+        exit()?,
     ];
 
     for instruction in samples {
@@ -265,6 +272,7 @@ fn reserved_bits_carry_no_identity() -> TestResult {
             width: AccessWidth::W64,
             cache: CachePolicy::Cv,
             pred: PREDICATE_TRUE,
+            pred_inv: false,
             rd: 63,
             base: 62,
             ext: Extension::Sign,
@@ -275,10 +283,13 @@ fn reserved_bits_carry_no_identity() -> TestResult {
             width: AccessWidth::W64,
             cache: CachePolicy::Wt,
             pred: PREDICATE_TRUE,
+            pred_inv: false,
             base: 62,
             rs: 63,
             offset: -1,
         })?,
+        br(PREDICATE_TRUE, true, -1)?,
+        exit()?,
     ];
 
     for instruction in samples {

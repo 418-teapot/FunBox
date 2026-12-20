@@ -67,3 +67,4 @@ r6  = add r5, r5 : u64
 @pt shared[r6+8388607] = store.wt r16 : u8
 @pt r22 = load.ca shared[r6-8388608] : s8
 @pt r23 = load.cg shared[r6+8388607] : s8
+exit

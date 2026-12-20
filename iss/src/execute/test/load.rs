@@ -1,5 +1,5 @@
 use super::TestResult;
-use crate::execute::{Effect, ExecuteError, Writeback, execute};
+use crate::execute::{ControlFlow, Effect, ExecuteError, Writeback, execute};
 use crate::memory::{Memory, MemoryAccess, MemoryError, MemoryOp};
 use crate::regs::Regs;
 use isa::test_utils::{LoadFields, load};
@@ -11,11 +11,52 @@ fn base_fields() -> LoadFields {
         width: AccessWidth::W32,
         cache: CachePolicy::Ca,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         rd: 3,
         base: 2,
         ext: Extension::Zero,
         offset: 0,
     }
+}
+
+#[test]
+fn negated_predicate_load_inverts_guard_and_short_circuits_on_negated_pt()
+-> TestResult {
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0x1000, &[0x2a, 0x00, 0x00, 0x00])?;
+
+    let mut regs = Regs::RESET;
+    regs.write_gpr(2, 0x1000);
+    regs.write_predicate(0, false);
+
+    let active = load(LoadFields {
+        pred: 0,
+        pred_inv: true,
+        ..base_fields()
+    })?;
+    let eff = execute(&active, &mut regs, &mut memory)?;
+    assert_eq!(
+        eff.writeback,
+        Some(Writeback::Gpr {
+            register: 3,
+            value: 0x2a,
+        })
+    );
+
+    regs.write_gpr(2, u64::MAX);
+    let negated_pt = load(LoadFields {
+        pred: PREDICATE_TRUE,
+        pred_inv: true,
+        offset: 16,
+        ..base_fields()
+    })?;
+    assert_eq!(
+        execute(&negated_pt, &mut regs, &mut memory)?.writeback,
+        None
+    );
+    assert_eq!(regs.read_gpr(3), 0x2a);
+
+    Ok(())
 }
 
 #[test]
@@ -39,6 +80,7 @@ fn predicated_false_load_short_circuits_without_address_or_memory_checks()
         Effect {
             writeback: None,
             memory: None,
+            control: ControlFlow::Next,
         }
     );
     assert_eq!(regs, reference);
@@ -59,6 +101,7 @@ fn predicated_false_load_short_circuits_without_address_or_memory_checks()
         Effect {
             writeback: None,
             memory: None,
+            control: ControlFlow::Next,
         }
     );
     assert_eq!(regs2, reference2);
@@ -160,6 +203,7 @@ fn load_widens_zero_and_sign_and_records_raw_memory_value() -> TestResult {
                     value: expected_raw,
                     cache: CachePolicy::Ca,
                 }),
+                control: ControlFlow::Next,
             }
         );
         assert_eq!(regs.read_gpr(5), expected_rd);
@@ -219,6 +263,7 @@ fn load_supports_all_spaces_cache_policies_offsets_and_base_aliasing()
                     value: expected,
                     cache,
                 }),
+                control: ControlFlow::Next,
             }
         );
         assert_eq!(regs.read_gpr(2), expected);
@@ -284,6 +329,7 @@ fn load_to_r0_performs_memory_read_and_drops_writeback() -> TestResult {
                 value: 0xdead_beef,
                 cache: CachePolicy::Lu,
             }),
+            control: ControlFlow::Next,
         }
     );
     assert_eq!(regs.read_gpr(0), 0);

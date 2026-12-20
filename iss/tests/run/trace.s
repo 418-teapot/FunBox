@@ -28,6 +28,14 @@
 # CHECK-SAME: "asm":"r0 = add r2, 0x00000000 : u64",
 # CHECK-SAME: "writes":{},
 # CHECK-SAME: "memory":[]}{{$}}
+# CHECK-NEXT: {{^}}{"kind":"step",
+# CHECK-SAME: "step":3,
+# CHECK-SAME: "offset":24,
+# CHECK-SAME: "pc":"0000000000000018",
+# CHECK-SAME: "word":"0400000000000000",
+# CHECK-SAME: "asm":"exit",
+# CHECK-SAME: "writes":{},
+# CHECK-SAME: "memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"final",
 # CHECK-SAME: "pc":"0000000000000018",
 # CHECK-SAME: "preds":[false,false,false,false,false,false,false,true],

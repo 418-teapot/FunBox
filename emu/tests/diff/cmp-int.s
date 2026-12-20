@@ -69,3 +69,4 @@ p1 = cmp.lt r13, r1         : u64
 @p0 r20 = load.ca generic[r15]    : u64
 @p1 r20 = load.ca generic[r15+8]  : u64
 @pt r21 = load.ca generic[r15+8]  : u64
+exit

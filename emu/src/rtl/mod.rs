@@ -130,6 +130,13 @@ impl Drop for VcdSession<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct GprObserved {
+    valid: bool,
+    addr: usize,
+    data: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct PredObserved {
     valid: bool,
     addr: usize,
@@ -140,9 +147,8 @@ struct PredObserved {
 struct RetireObserved {
     pc: u64,
     word: u64,
-    wb_valid: bool,
-    wb_addr: usize,
-    wb_data: u64,
+    wb: GprObserved,
+    halted: bool,
     pred_wb: PredObserved,
     mem_valid: bool,
     mem_is_write: bool,
@@ -158,9 +164,12 @@ impl RetireObserved {
         Self {
             pc: core.io_retire_pc,
             word: core.io_retire_word,
-            wb_valid: core.io_retire_wbValid != 0,
-            wb_addr: usize::from(core.io_retire_wbAddr),
-            wb_data: core.io_retire_wbData,
+            wb: GprObserved {
+                valid: core.io_retire_wbValid != 0,
+                addr: usize::from(core.io_retire_wbAddr),
+                data: core.io_retire_wbData,
+            },
+            halted: core.io_retire_halted != 0,
             pred_wb: PredObserved {
                 valid: core.io_retire_predWbValid != 0,
                 addr: usize::from(core.io_retire_predWbAddr),
@@ -177,22 +186,22 @@ impl RetireObserved {
     }
 
     fn to_writeback(self, step: usize) -> Result<Option<Writeback>, String> {
-        if self.wb_valid && self.pred_wb.valid {
+        if self.wb.valid && self.pred_wb.valid {
             return Err(format!(
                 "step {step}: simultaneous RTL GPR (r{}) and predicate (p{}) writeback",
-                self.wb_addr, self.pred_wb.addr
+                self.wb.addr, self.pred_wb.addr
             ));
         }
-        if self.wb_valid {
-            if self.wb_addr >= GPR_COUNT {
+        if self.wb.valid {
+            if self.wb.addr >= GPR_COUNT {
                 return Err(format!(
                     "step {step}: invalid RTL writeback register r{}",
-                    self.wb_addr
+                    self.wb.addr
                 ));
             }
             return Ok(Some(Writeback::Gpr {
-                register: self.wb_addr,
-                value: self.wb_data,
+                register: self.wb.addr,
+                value: self.wb.data,
             }));
         }
         if self.pred_wb.valid {
@@ -408,11 +417,14 @@ fn drive_imem(
         format!("cycle {cycle}: imem fetch address 0x{addr:016x} overflows usize")
     })?;
 
-    let fired = if let Some(inst) = instructions.get(word_idx) {
-        imem.try_accept_request(|| Ok(Some(inst.word())))?
-    } else {
-        false
+    let Some(inst) = instructions.get(word_idx) else {
+        return Err(format!(
+            "cycle {cycle}: imem fetch address 0x{} out of bounds (program size {} bytes, missing `exit`?)",
+            hex(addr),
+            instructions.len().saturating_mul(INSTR_BYTES)
+        ));
     };
+    let fired = imem.try_accept_request(|| Ok(Some(inst.word())))?;
     core.io_imem_req_ready = u8::from(fired);
     Ok(fired)
 }
@@ -468,10 +480,8 @@ fn drive_dmem(
     Ok(fired)
 }
 
-const fn default_max_cycles(inst_count: usize, delay: usize) -> usize {
-    inst_count
-        .saturating_mul(delay.saturating_mul(4).saturating_add(8))
-        .saturating_add(100)
+const fn max_stall_cycles(delay: usize) -> usize {
+    delay.saturating_mul(4).saturating_add(1024)
 }
 
 fn collect_core_sources(
@@ -583,26 +593,31 @@ where
     let mut shadow_preds = reset_predicates();
     let mut retired_count = 0_usize;
     let mut cycles = 0_usize;
-    let max_cycles = config.max_cycles.unwrap_or_else(|| {
-        default_max_cycles(instructions.len(), config.delay)
-    });
+    let mut stall_cycles = 0_usize;
+    let stall_limit = max_stall_cycles(config.delay);
 
-    while retired_count < instructions.len() {
-        if cycles >= max_cycles {
+    let final_pc = loop {
+        if let Some(limit) = config.max_cycles
+            && cycles >= limit
+        {
             return Err(format!(
-                "simulation exceeded max-cycles limit ({max_cycles}) after retiring {retired_count}/{} instructions",
-                instructions.len()
+                "simulation exceeded max-cycles limit ({limit}) after retiring {retired_count} instructions"
+            ));
+        }
+        if config.max_cycles.is_none() && stall_cycles >= stall_limit {
+            return Err(format!(
+                "simulation stalled for {stall_cycles} cycles without retiring an instruction at step {retired_count}"
             ));
         }
 
         if core.io_retire_valid != 0 {
             let observed = RetireObserved::sample(&core);
             on_retire(retired_count, cycles, observed)?;
-            if observed.wb_valid
-                && observed.wb_addr != 0
-                && observed.wb_addr < GPR_COUNT
+            if observed.wb.valid
+                && observed.wb.addr != 0
+                && observed.wb.addr < GPR_COUNT
             {
-                shadow_regs[observed.wb_addr] = observed.wb_data;
+                shadow_regs[observed.wb.addr] = observed.wb.data;
             }
             if observed.pred_wb.valid
                 && observed.pred_wb.addr != PREDICATE_TRUE
@@ -611,6 +626,16 @@ where
                 shadow_preds[observed.pred_wb.addr] = observed.pred_wb.data;
             }
             retired_count += 1;
+            stall_cycles = 0;
+            if observed.halted {
+                core.io_imem_req_ready = 0;
+                core.io_imem_resp_valid = 0;
+                core.io_dmem_req_ready = 0;
+                core.io_dmem_resp_valid = 0;
+                tick_cycle(&mut core, &mut vcd);
+                cycles += 1;
+                break observed.pc;
+            }
         }
 
         let imem_fired =
@@ -619,18 +644,18 @@ where
 
         tick_cycle(&mut core, &mut vcd);
         cycles += 1;
+        stall_cycles += 1;
 
         imem.finish_cycle(imem_fired);
         dmem.finish_cycle(dmem_fired);
-    }
+    };
 
-    if core.io_imem_req_valid == 0 {
+    if core.io_imem_req_valid != 0 {
         return Err(format!(
-            "cycle {cycles}: core did not return to sFetch after final instruction"
+            "cycle {cycles}: core did not enter sHalted after exit"
         ));
     }
 
-    let final_pc = core.io_imem_req_bits_addr;
     vcd.close();
 
     Ok(SimFinalState {
@@ -646,8 +671,10 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error if `Core.sv` is missing, Verilator fails, memory access
-/// fails, an invalid retirement field is observed, or `max_cycles` is exceeded.
+/// Returns an error if `Core.sv` is missing, Verilator fails, memory access or
+/// instruction fetch fails (e.g. out-of-bounds PC / missing `exit`), an invalid
+/// retirement field is observed, an instruction stalls, or `max_cycles` is
+/// exceeded.
 pub fn run_program(
     instructions: &[Instruction],
     memory: Memory,
@@ -666,15 +693,13 @@ pub fn run_program(
                     hex(obs.word)
                 )
             })?;
+            let offset = usize::try_from(obs.pc).map_err(|_| {
+                format!("step {step}: pc 0x{} overflows usize", hex(obs.pc))
+            })?;
             let writeback = obs.to_writeback(step)?;
             let mem_access = obs.to_memory_access(step)?;
             trace.push(TraceLine::step(
-                step,
-                step * INSTR_BYTES,
-                obs.pc,
-                &inst,
-                writeback,
-                mem_access,
+                step, offset, obs.pc, &inst, writeback, mem_access,
             ));
             Ok(())
         },
@@ -711,10 +736,10 @@ fn compare_writeback(
     obs: RetireObserved,
     exp: &Step,
 ) -> Result<(), String> {
-    if obs.wb_valid && obs.pred_wb.valid {
+    if obs.wb.valid && obs.pred_wb.valid {
         return Err(format!(
             "{prefix}: simultaneous GPR (r{}) and predicate (p{}) writeback on RTL",
-            obs.wb_addr, obs.pred_wb.addr
+            obs.wb.addr, obs.pred_wb.addr
         ));
     }
     match exp.writeback {
@@ -727,32 +752,32 @@ fn compare_writeback(
                     hex(value)
                 ));
             }
-            if !obs.wb_valid {
+            if !obs.wb.valid {
                 return Err(format!(
                     "{prefix}: wbValid mismatch: RTL=false != ISS=true (r{register} = 0x{})",
                     hex(value)
                 ));
             }
-            if obs.wb_addr != register {
+            if obs.wb.addr != register {
                 return Err(format!(
                     "{prefix}: wbAddr mismatch: RTL=r{} != ISS=r{register}",
-                    obs.wb_addr
+                    obs.wb.addr
                 ));
             }
-            if obs.wb_data != value {
+            if obs.wb.data != value {
                 return Err(format!(
                     "{prefix}: wbData mismatch: RTL=0x{} != ISS=0x{}",
-                    hex(obs.wb_data),
+                    hex(obs.wb.data),
                     hex(value)
                 ));
             }
         }
         Some(Writeback::Predicate { register, value }) => {
-            if obs.wb_valid {
+            if obs.wb.valid {
                 return Err(format!(
                     "{prefix}: writeback kind mismatch: RTL wrote r{} = 0x{} != ISS p{register} = {value}",
-                    obs.wb_addr,
-                    hex(obs.wb_data)
+                    obs.wb.addr,
+                    hex(obs.wb.data)
                 ));
             }
             if !obs.pred_wb.valid {
@@ -774,11 +799,11 @@ fn compare_writeback(
             }
         }
         None => {
-            if obs.wb_valid {
+            if obs.wb.valid {
                 return Err(format!(
                     "{prefix}: wbValid mismatch: RTL=true (r{} = 0x{}) != ISS=false",
-                    obs.wb_addr,
-                    hex(obs.wb_data)
+                    obs.wb.addr,
+                    hex(obs.wb.data)
                 ));
             }
             if obs.pred_wb.valid {
@@ -884,6 +909,12 @@ fn compare_step(
             hex(exp.instruction.word())
         ));
     }
+    if obs.halted != exp.halted {
+        return Err(format!(
+            "{prefix}: halted mismatch: RTL={} != ISS={}",
+            obs.halted, exp.halted
+        ));
+    }
 
     compare_writeback(&prefix, obs, exp)?;
     compare_memory_access(&prefix, obs, exp)?;
@@ -902,23 +933,43 @@ pub fn diff_program(
     config: &SimConfig,
 ) -> Result<DiffResult, String> {
     let mut runner = Runner::with_memory(memory.clone());
+    let mut steps = 0_usize;
 
     let final_state = simulate_core(
         instructions,
         memory,
         config,
         |step_idx, cycle, obs| {
-            let inst = instructions.get(step_idx).ok_or_else(|| {
+            let pc = runner.regs().read_pc();
+            let instr_bytes = INSTR_BYTES as u64;
+            if !pc.is_multiple_of(instr_bytes) {
+                return Err(format!(
+                    "cycle {cycle}: unaligned ISS pc 0x{}",
+                    hex(pc)
+                ));
+            }
+            let word_idx = usize::try_from(pc / instr_bytes).map_err(|_| {
+                format!("cycle {cycle}: ISS pc 0x{} overflows usize", hex(pc))
+            })?;
+            let inst = instructions.get(word_idx).ok_or_else(|| {
                 format!(
-                    "cycle {cycle}: RTL retired unexpected extra instruction #{step_idx}"
+                    "cycle {cycle}: ISS pc 0x{} out of range (program has {} instructions)",
+                    hex(pc),
+                    instructions.len()
                 )
             })?;
             let exp = runner.step(inst).map_err(|error| {
                 format!("ISS execution failed at step {step_idx}: {error}")
             })?;
-            compare_step(step_idx, cycle, obs, &exp)
+            compare_step(step_idx, cycle, obs, &exp)?;
+            steps += 1;
+            Ok(())
         },
     )?;
+
+    if !runner.is_halted() {
+        return Err("RTL halted before ISS executed exit".to_owned());
+    }
 
     let iss_pc = runner.regs().read_pc();
     if final_state.pc != iss_pc {
@@ -961,7 +1012,7 @@ pub fn diff_program(
     }
 
     Ok(DiffResult {
-        steps: instructions.len(),
+        steps,
         cycles: final_state.cycles,
         memory: final_state.memory,
         regs: final_state.regs,

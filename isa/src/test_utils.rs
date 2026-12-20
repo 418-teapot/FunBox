@@ -19,6 +19,8 @@ pub struct LoadFields {
     pub cache: CachePolicy,
     /// The guard predicate index.
     pub pred: usize,
+    /// Whether the guard predicate is inverted.
+    pub pred_inv: bool,
     /// The destination register index.
     pub rd: usize,
     /// The base register index.
@@ -40,6 +42,8 @@ pub struct StoreFields {
     pub cache: CachePolicy,
     /// The guard predicate index.
     pub pred: usize,
+    /// Whether the guard predicate is inverted.
+    pub pred_inv: bool,
     /// The base register index.
     pub base: usize,
     /// The source register index.
@@ -149,6 +153,7 @@ pub fn load(
             ("width", Value::Width(fields.width)),
             ("cache", Value::Cache(fields.cache)),
             ("pred", Value::Predicate(fields.pred)),
+            ("pred_inv", Value::Flag(fields.pred_inv)),
             ("rd", Value::Gpr(fields.rd)),
             ("base", Value::Gpr(fields.base)),
             ("ext", Value::Extension(fields.ext)),
@@ -172,11 +177,42 @@ pub fn store(
             ("width", Value::Width(fields.width)),
             ("cache", Value::Cache(fields.cache)),
             ("pred", Value::Predicate(fields.pred)),
+            ("pred_inv", Value::Flag(fields.pred_inv)),
             ("base", Value::Gpr(fields.base)),
             ("rs", Value::Gpr(fields.rs)),
             ("offset", Value::Offset(fields.offset)),
         ],
     )
+}
+
+/// Builds a `br` instruction with guard predicate `(pred, pred_inv)` and
+/// signed instruction-count `offset`.
+///
+/// # Errors
+///
+/// Returns the errors of [`build`].
+pub fn br(
+    pred: usize,
+    pred_inv: bool,
+    offset: i32,
+) -> Result<Instruction, Box<dyn std::error::Error>> {
+    build(
+        "br",
+        &[
+            ("pred", Value::Predicate(pred)),
+            ("pred_inv", Value::Flag(pred_inv)),
+            ("offset", Value::Offset(offset)),
+        ],
+    )
+}
+
+/// Builds an `exit` instruction.
+///
+/// # Errors
+///
+/// Returns the errors of [`build`].
+pub fn exit() -> Result<Instruction, Box<dyn std::error::Error>> {
+    build("exit", &[])
 }
 
 /// Builds the register form of `cmp`, which compares `rs1` and `rs2`.

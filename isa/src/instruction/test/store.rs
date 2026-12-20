@@ -10,6 +10,7 @@ const FULL: StoreFields = StoreFields {
     width: AccessWidth::W64,
     cache: CachePolicy::Wt,
     pred: PREDICATE_TRUE,
+    pred_inv: false,
     base: 62,
     rs: 63,
     offset: -1,
@@ -27,6 +28,15 @@ fn store_encodes_documented_word_and_accessors() -> TestResult {
     assert_eq!(built.gpr_of("base"), Some(62));
     assert_eq!(built.gpr_of("rs"), Some(63));
     assert_eq!(built.offset_of("offset"), Some(-1));
+    assert_eq!(built.flag_of("pred_inv"), Some(false));
+
+    let inverted = store(StoreFields {
+        pred_inv: true,
+        ..FULL
+    })?;
+    assert_eq!(inverted.word(), built.word() | (1 << 25));
+    assert_eq!(inverted.flag_of("pred_inv"), Some(true));
+    assert_eq!(decode(inverted.word())?, inverted);
 
     Ok(())
 }

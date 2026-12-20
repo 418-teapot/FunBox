@@ -1,13 +1,17 @@
 use isa::asm;
+use iss::memory::Memory;
 use iss::run::{Step, Writeback};
 
-use super::{PredObserved, RetireObserved, compare_step, default_max_cycles};
+use super::{
+    GprObserved, PredObserved, RetireObserved, SimConfig, compare_step,
+    diff_program, max_stall_cycles,
+};
 
 mod float;
 
 #[test]
-fn default_max_cycles_saturates_on_extreme_delay() {
-    assert_eq!(default_max_cycles(1, usize::MAX), usize::MAX);
+fn max_stall_cycles_saturates_on_extreme_delay() {
+    assert_eq!(max_stall_cycles(usize::MAX), usize::MAX);
 }
 
 #[test]
@@ -24,13 +28,17 @@ fn compare_step_reports_clear_diagnostics_on_mismatch() {
             value: 5,
         }),
         memory: None,
+        halted: false,
     };
     let bad_obs = RetireObserved {
         pc: 0,
         word: inst.word(),
-        wb_valid: true,
-        wb_addr: 1,
-        wb_data: 99,
+        wb: GprObserved {
+            valid: true,
+            addr: 1,
+            data: 99,
+        },
+        halted: false,
         pred_wb: PredObserved {
             valid: false,
             addr: 0,
@@ -52,6 +60,21 @@ fn compare_step_reports_clear_diagnostics_on_mismatch() {
     assert!(msg.contains("cycle 5"));
     assert!(msg.contains("r1 = add r0, 0x00000005 : u64"));
     assert!(msg.contains("wbData mismatch"));
+
+    let bad_halt = RetireObserved {
+        wb: GprObserved {
+            valid: true,
+            addr: 1,
+            data: 5,
+        },
+        halted: true,
+        ..bad_obs
+    };
+    let halt_msg = compare_step(0, 5, bad_halt, &exp).err().unwrap_or_default();
+    assert!(
+        halt_msg.contains("halted mismatch"),
+        "unexpected err: {halt_msg}"
+    );
 }
 
 #[test]
@@ -68,13 +91,17 @@ fn compare_step_and_to_writeback_handle_predicate_writebacks_and_mismatches() {
             value: true,
         }),
         memory: None,
+        halted: false,
     };
     let good_obs = RetireObserved {
         pc: 8,
         word: inst.word(),
-        wb_valid: false,
-        wb_addr: 0,
-        wb_data: 0,
+        wb: GprObserved {
+            valid: false,
+            addr: 0,
+            data: 0,
+        },
+        halted: false,
         pred_wb: PredObserved {
             valid: true,
             addr: 2,
@@ -129,9 +156,11 @@ fn compare_step_and_to_writeback_handle_predicate_writebacks_and_mismatches() {
     }
 
     let both_wb = RetireObserved {
-        wb_valid: true,
-        wb_addr: 1,
-        wb_data: 42,
+        wb: GprObserved {
+            valid: true,
+            addr: 1,
+            data: 42,
+        },
         ..good_obs
     };
     assert!(both_wb.to_writeback(1).is_err());
@@ -145,4 +174,19 @@ fn compare_step_and_to_writeback_handle_predicate_writebacks_and_mismatches() {
         ..good_obs
     };
     assert!(bad_pt.to_writeback(1).is_err());
+}
+
+#[test]
+fn diff_rejects_fallthrough_without_exit() -> Result<(), String> {
+    let no_exit =
+        asm::assemble("r1 = add r0, 0x1 : u64\n").map_err(|e| e.to_string())?;
+    let fall_err = diff_program(&no_exit, Memory::new(), &SimConfig::default())
+        .err()
+        .unwrap_or_default();
+    assert!(
+        fall_err.contains("out of bounds"),
+        "unexpected fallthrough err: {fall_err}"
+    );
+
+    Ok(())
 }

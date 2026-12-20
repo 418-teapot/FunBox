@@ -59,6 +59,7 @@ object Encoding {
       width: Int = AccessWidth.W64,
       cache: Int = CachePolicy.Ca,
       pred: Int = IsaConstants.PredTrue,
+      predInv: Boolean = false,
       rd: Int,
       base: Int,
       ext: Int = Extension.Zero,
@@ -71,6 +72,7 @@ object Encoding {
       Format.Load.Pred.place(pred) |
       Format.Load.Rd.place(rd) |
       Format.Load.Base.place(base) |
+      Format.Load.PredInv.place(if (predInv) 1 else 0) |
       Format.Load.Ext.place(ext) |
       Format.Load.Offset.place(BigInt(offset))
   }
@@ -80,6 +82,7 @@ object Encoding {
       width: Int = AccessWidth.W64,
       cache: Int = CachePolicy.Wb,
       pred: Int = IsaConstants.PredTrue,
+      predInv: Boolean = false,
       base: Int,
       rs: Int,
       offset: Int = 0
@@ -91,6 +94,7 @@ object Encoding {
       Format.Store.Pred.place(pred) |
       Format.Store.Base.place(base) |
       Format.Store.Rs.place(rs) |
+      Format.Store.PredInv.place(if (predInv) 1 else 0) |
       Format.Store.Offset.place(BigInt(offset))
   }
 
@@ -123,4 +127,17 @@ object Encoding {
       Format.CmpRI.Rs1.place(rs1) |
       Format.CmpRI.Imm.place(BigInt(imm))
   }
+
+  def encodeBr(
+      pred: Int = IsaConstants.PredTrue,
+      predInv: Boolean = false,
+      offset: Int = 0
+  ): BigInt = {
+    Format.Opcode.place(Opcode.Br) |
+      Format.Br.Pred.place(pred) |
+      Format.Br.PredInv.place(if (predInv) 1 else 0) |
+      Format.Br.Offset.place(BigInt(offset))
+  }
+
+  def encodeExit(): BigInt = Format.Opcode.place(Opcode.Exit)
 }

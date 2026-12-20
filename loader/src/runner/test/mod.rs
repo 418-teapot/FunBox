@@ -31,6 +31,7 @@ enum ScriptedPoll {
         wb_valid: bool,
         wb_addr: u8,
         wb_data: u64,
+        halted: bool,
         pred_wb_valid: bool,
         pred_wb_addr: u8,
         pred_wb_data: bool,
@@ -137,6 +138,7 @@ impl ScriptedTransport {
                 wb_valid,
                 wb_addr,
                 wb_data,
+                halted,
                 pred_wb_valid,
                 pred_wb_addr,
                 pred_wb_data,
@@ -151,7 +153,11 @@ impl ScriptedTransport {
                 let mut p = Vec::with_capacity(43);
                 p.extend_from_slice(&pc.to_le_bytes());
                 p.extend_from_slice(&word.to_le_bytes());
-                p.push((u8::from(wb_valid) << 7) | (wb_addr & 0x3F));
+                p.push(
+                    (u8::from(wb_valid) << 7)
+                        | (u8::from(halted) << 6)
+                        | (wb_addr & 0x3F),
+                );
                 p.extend_from_slice(&wb_data.to_le_bytes());
                 p.push(
                     (u8::from(mem_valid) << 7)
@@ -201,11 +207,11 @@ fn build_iss_script(
     let insts = asm::assemble(program)
         .unwrap_or_else(|e| unreachable!("valid asm: {e}"));
     let mut runner = Runner::with_memory(init_mem.clone());
+    let steps = runner
+        .run(&insts)
+        .unwrap_or_else(|e| unreachable!("valid iss run: {e}"));
     let mut polls = Vec::new();
-    for (idx, inst) in insts.iter().enumerate() {
-        let step = runner
-            .step(inst)
-            .unwrap_or_else(|e| unreachable!("valid iss step: {e}"));
+    for (idx, step) in steps.iter().enumerate() {
         polls.push(ScriptedPoll::ImemReq(step.pc));
         if idx == 0 {
             polls.push(ScriptedPoll::Busy);
@@ -265,6 +271,7 @@ fn build_iss_script(
             wb_valid,
             wb_addr,
             wb_data,
+            halted: step.halted,
             pred_wb_valid,
             pred_wb_addr,
             pred_wb_data,
@@ -277,7 +284,6 @@ fn build_iss_script(
             mem_value,
         });
     }
-    polls.push(ScriptedPoll::ImemReq(runner.regs().read_pc()));
     (insts, polls)
 }
 
@@ -285,14 +291,13 @@ fn build_iss_script(
 fn run_program_handles_empty_program_and_multi_space_program() {
     let mut client =
         Client::new(ScriptedTransport::new(vec![ScriptedPoll::ImemReq(0)]));
-    let empty_res = run_program(&mut client, &[], Memory::new())
-        .unwrap_or_else(|e| unreachable!("empty run failed: {e}"));
-    let empty_jsonl = serialize_jsonl(&empty_res.trace)
-        .unwrap_or_else(|e| unreachable!("serialize failed: {e}"));
-    assert_eq!(empty_jsonl.lines().count(), 1);
-    assert!(empty_jsonl.starts_with(
-        r#"{"kind":"final","pc":"0000000000000000","preds":[false,false,false,false,false,false,false,true]"#
-    ));
+    let empty_err = run_program(&mut client, &[], Memory::new())
+        .err()
+        .unwrap_or_default();
+    assert!(
+        empty_err.contains("out of range"),
+        "unexpected err: {empty_err}"
+    );
 
     let mut mem = Memory::new();
     assert!(
@@ -303,7 +308,8 @@ fn run_program_handles_empty_program_and_multi_space_program() {
     let src = "\
         @pt r1 = load.ca global[r0+0x100] : u32\n\
         r2 = add r1, 0x10 : u64\n\
-        @pt shared[r0+0x200] = store.wb r2 : u32\n";
+        @pt shared[r0+0x200] = store.wb r2 : u32\n\
+        exit\n";
     let (insts, polls) = build_iss_script(src, &mem);
     let mut client = Client::new(ScriptedTransport::new(polls));
     let res = run_program(&mut client, &insts, mem)
@@ -311,13 +317,13 @@ fn run_program_handles_empty_program_and_multi_space_program() {
     let jsonl = serialize_jsonl(&res.trace)
         .unwrap_or_else(|e| unreachable!("serialize failed: {e}"));
     let lines: Vec<&str> = jsonl.lines().collect();
-    assert_eq!(lines.len(), 4);
+    assert_eq!(lines.len(), 5);
     assert!(lines[0].contains(r#""writes":{"r1":"0000000000001234"}"#));
     assert!(lines[1].contains(r#""writes":{"r2":"0000000000001244"}"#));
     assert!(lines[2].contains(
         r#""memory":[{"op":"write","space":"shared","address":"0000000000000200","width":4,"value":"00001244","cache":"wb"}]"#
     ));
-    assert!(lines[3].contains(r#""pc":"0000000000000018""#));
+    assert!(lines[4].contains(r#""pc":"0000000000000018""#));
     assert_eq!(
         res.memory.read_bytes(AddressSpace::Shared, 0x200, 4),
         Ok(vec![0x44, 0x12, 0x00, 0x00])
@@ -340,13 +346,14 @@ fn diff_program_passes_and_reports_register_and_memory_mismatches() {
         @pt r3 = load.ca global[r0+0x0] : u16\n\
         @pt r4 = load.ca param[r0+0x80] : u16\n\
         r5 = add r3, r4 : u64\n\
-        @pt local[r0+0x40] = store.wb r5 : u16\n";
+        @pt local[r0+0x40] = store.wb r5 : u16\n\
+        exit\n";
     let (insts, polls) = build_iss_script(src, &mem);
 
     let mut client = Client::new(ScriptedTransport::new(polls.clone()));
     let res = diff_program(&mut client, &insts, mem.clone())
         .unwrap_or_else(|e| unreachable!("diff should pass: {e}"));
-    assert_eq!(res.steps, 4);
+    assert_eq!(res.steps, 5);
     assert_eq!(res.pc, 32);
     assert_eq!(res.regs[5], 0x9999);
 
@@ -412,7 +419,8 @@ fn diff_and_run_program_support_predicate_writebacks_and_diagnostics() {
         p1 = cmp.lt r1, 0x0 : s64\n\
         pt = cmp.eq r1, 0x0 : s64\n\
         @p0 global[r0+0x100] = store.wb r1 : u64\n\
-        @p1 r2 = load.ca global[r0+0x100] : u64\n";
+        @p1 r2 = load.ca global[r0+0x100] : u64\n\
+        exit\n";
     let (insts, polls) = build_iss_script(src, &mem);
 
     let mut client = Client::new(ScriptedTransport::new(polls.clone()));
@@ -421,10 +429,10 @@ fn diff_and_run_program_support_predicate_writebacks_and_diagnostics() {
     let jsonl = serialize_jsonl(&run_res.trace)
         .unwrap_or_else(|e| unreachable!("serialize failed: {e}"));
     let lines: Vec<&str> = jsonl.lines().collect();
-    assert_eq!(lines.len(), 7);
+    assert_eq!(lines.len(), 8);
     assert!(lines[1].contains(r#""writes":{"p0":"true"}"#));
     assert!(lines[2].contains(r#""writes":{"p1":"false"}"#));
-    assert!(lines[6].contains(
+    assert!(lines[7].contains(
         r#""preds":[true,false,false,false,false,false,false,true]"#
     ));
 
@@ -461,4 +469,52 @@ fn diff_and_run_program_support_predicate_writebacks_and_diagnostics() {
             .unwrap_or_default();
         assert!(err.contains(expected_err), "unexpected err: {err}");
     }
+}
+
+#[test]
+fn run_and_diff_execute_branch_loop_and_halt_at_exit() {
+    let src = "\
+        r1 = add r0, 0x1 : u64\n\
+        r2 = add r0, 0x0 : u64\n\
+    ^loop:\n\
+        r2 = add r2, r1 : u64\n\
+        r1 = add r1, 0x1 : u64\n\
+        p0 = cmp.le r1, 0x3 : u64\n\
+        @p0 br ^loop\n\
+        @!p0 br ^done\n\
+        r2 = add r0, 0xdead : u64\n\
+    ^done:\n\
+        exit\n";
+    let (insts, polls) = build_iss_script(src, &Memory::new());
+
+    let mut client = Client::new(ScriptedTransport::new(polls.clone()));
+    let run_res = run_program(&mut client, &insts, Memory::new())
+        .unwrap_or_else(|e| unreachable!("run failed: {e}"));
+    let jsonl = serialize_jsonl(&run_res.trace)
+        .unwrap_or_else(|e| unreachable!("serialize failed: {e}"));
+    let lines: Vec<&str> = jsonl.lines().collect();
+    assert_eq!(lines.len(), 17);
+    assert!(
+        lines[15].contains(r#""step":15,"offset":64,"pc":"0000000000000040""#)
+    );
+    assert!(lines[16].contains(r#""kind":"final","pc":"0000000000000040""#));
+
+    let mut client = Client::new(ScriptedTransport::new(polls.clone()));
+    let diff_res = diff_program(&mut client, &insts, Memory::new())
+        .unwrap_or_else(|e| unreachable!("diff failed: {e}"));
+    assert_eq!(diff_res.steps, 16);
+    assert_eq!(diff_res.pc, 64);
+    assert_eq!(diff_res.regs[2], 6);
+
+    let mut bad_halt = polls;
+    for ev in &mut bad_halt {
+        if let ScriptedPoll::Retire { pc: 0, halted, .. } = ev {
+            *halted = true;
+        }
+    }
+    let mut client = Client::new(ScriptedTransport::new(bad_halt));
+    let err = diff_program(&mut client, &insts, Memory::new())
+        .err()
+        .unwrap_or_default();
+    assert!(err.contains("halted mismatch"), "unexpected err: {err}");
 }

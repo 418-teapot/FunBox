@@ -1,8 +1,11 @@
-use super::{Runner, Step, Writeback};
+use super::{ProgramError, Runner, Step, Writeback};
 use crate::execute::ExecuteError;
 use crate::memory::{Memory, MemoryAccess, MemoryOp};
 use crate::regs::Regs;
-use isa::test_utils::{LoadFields, StoreFields, add, add_imm, load, store};
+use isa::asm;
+use isa::test_utils::{
+    LoadFields, StoreFields, add, add_imm, br, exit, load, store,
+};
 use isa::{
     AccessWidth, AddressSpace, CachePolicy, Extension, PREDICATE_TRUE,
     RoundingMode, Type,
@@ -42,7 +45,10 @@ fn program_steps_record_every_writeback() -> TestResult {
             instruction: executed,
             writeback: recorded,
             memory,
+            halted,
         } = runner.step(instruction)?;
+
+        assert!(!halted, "step {index} unexpectedly halted");
 
         assert_eq!(index, taken, "step {index} reported another step");
         assert_eq!(
@@ -132,6 +138,7 @@ fn runner_with_memory_executes_loads_and_records_memory_access() -> TestResult {
         width: AccessWidth::W16,
         cache: CachePolicy::Cg,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         rd: 2,
         base: 1,
         ext: Extension::Sign,
@@ -142,6 +149,7 @@ fn runner_with_memory_executes_loads_and_records_memory_access() -> TestResult {
         width: AccessWidth::W32,
         cache: CachePolicy::Ca,
         pred: 0,
+        pred_inv: false,
         rd: 2,
         base: 1,
         ext: Extension::Zero,
@@ -152,6 +160,7 @@ fn runner_with_memory_executes_loads_and_records_memory_access() -> TestResult {
         width: AccessWidth::W8,
         cache: CachePolicy::Cv,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         rd: 0,
         base: 1,
         ext: Extension::Zero,
@@ -213,6 +222,7 @@ fn runner_executes_stores_and_reads_back_mutated_memory() -> TestResult {
         width: AccessWidth::W16,
         cache: CachePolicy::Wt,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         base: 1,
         rs: 2,
         offset: 4,
@@ -222,6 +232,7 @@ fn runner_executes_stores_and_reads_back_mutated_memory() -> TestResult {
         width: AccessWidth::W32,
         cache: CachePolicy::Wb,
         pred: 0,
+        pred_inv: false,
         base: 1,
         rs: 2,
         offset: 99,
@@ -231,6 +242,7 @@ fn runner_executes_stores_and_reads_back_mutated_memory() -> TestResult {
         width: AccessWidth::W16,
         cache: CachePolicy::Ca,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         rd: 3,
         base: 1,
         ext: Extension::Zero,
@@ -284,6 +296,7 @@ fn failing_store_step_leaves_state_unchanged() -> TestResult {
         width: AccessWidth::W32,
         cache: CachePolicy::Wb,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         base: 1,
         rs: 1,
         offset: 0,
@@ -301,6 +314,137 @@ fn failing_store_step_leaves_state_unchanged() -> TestResult {
     assert_eq!(error.offset, 8);
     assert_eq!(runner.regs(), &before_regs);
     assert_eq!(runner.memory(), &memory);
+
+    Ok(())
+}
+
+#[test]
+fn runner_step_handles_branch_pc_exit_halt_and_pc_bounds() -> TestResult {
+    let mut runner = Runner::reset();
+    assert!(!runner.is_halted());
+
+    let jump_fwd = br(PREDICATE_TRUE, false, 3)?;
+    let s0 = runner.step(&jump_fwd)?;
+    assert_eq!((s0.step, s0.offset, s0.pc, s0.halted), (0, 0, 0, false));
+    assert_eq!(runner.regs().read_pc(), 24);
+
+    let jump_back = br(PREDICATE_TRUE, false, -1)?;
+    let s1 = runner.step(&jump_back)?;
+    assert_eq!((s1.step, s1.offset, s1.pc, s1.halted), (1, 24, 24, false));
+    assert_eq!(runner.regs().read_pc(), 16);
+
+    let underflow = br(PREDICATE_TRUE, false, -3)?;
+    let before = runner.regs().clone();
+    let err = match runner.step(&underflow) {
+        Ok(step) => {
+            return Err(
+                format!("underflow step {} succeeded", step.step).into()
+            );
+        }
+        Err(err) => err,
+    };
+    assert_eq!(
+        err.source,
+        ExecuteError::PcOverflow {
+            pc: 16,
+            offset: -24
+        }
+    );
+    assert_eq!(runner.regs(), &before);
+    assert!(!runner.is_halted());
+
+    let halt_inst = exit()?;
+    let s2 = runner.step(&halt_inst)?;
+    assert_eq!((s2.step, s2.offset, s2.pc, s2.halted), (2, 16, 16, true));
+    assert!(runner.is_halted());
+    assert_eq!(runner.regs().read_pc(), 16);
+
+    let add_inst = add_imm(Type::U64, RoundingMode::None, false, 1, 0, 1)?;
+    let after_halt = match runner.step(&add_inst) {
+        Ok(step) => {
+            return Err(
+                format!("step {} succeeded after halt", step.step).into()
+            );
+        }
+        Err(err) => err,
+    };
+    assert_eq!(after_halt.source, ExecuteError::AlreadyHalted);
+    assert_eq!(runner.regs().read_pc(), 16);
+    assert_eq!(runner.regs().read_gpr(1), 0);
+
+    Ok(())
+}
+
+#[test]
+fn runner_run_executes_loop_to_exit_and_tracks_non_sequential_offsets()
+-> TestResult {
+    let source = "\
+    r1 = add r0, 0x1 : u64
+    r2 = add r0, 0x0 : u64
+^loop:
+    r2 = add r2, r1 : u64
+    r1 = add r1, 0x1 : u64
+    p0 = cmp.le r1, 0x4 : u64
+    @p0 br ^loop
+    @!p0 br ^done
+    r2 = add r0, 0xdead : u64
+^done:
+    exit
+";
+    let program = asm::assemble(source)?;
+    let mut runner = Runner::reset();
+    let steps = runner.run(&program)?;
+
+    assert!(runner.is_halted());
+    assert_eq!(runner.regs().read_gpr(2), 10);
+    assert_eq!(runner.regs().read_pc(), 64);
+
+    let last = steps.last().ok_or("expected at least one step")?;
+    assert!(last.halted);
+    assert_eq!(last.pc, 64);
+    assert_eq!(last.offset, 64);
+    assert_ne!(last.offset, last.step * 8);
+
+    for step in &steps {
+        assert_eq!(u64::try_from(step.offset)?, step.pc);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn runner_run_rejects_empty_fallthrough_and_out_of_bounds_pc() -> TestResult {
+    let mut empty_runner = Runner::reset();
+    assert_eq!(
+        empty_runner.run(&[]),
+        Err(ProgramError::PcOutOfBounds {
+            step: 0,
+            pc: 0,
+            program_bytes: 0,
+        })
+    );
+
+    let no_exit = asm::assemble("r1 = add r0, 0x1 : u64\n")?;
+    let mut fallthrough_runner = Runner::reset();
+    assert_eq!(
+        fallthrough_runner.run(&no_exit),
+        Err(ProgramError::PcOutOfBounds {
+            step: 1,
+            pc: 8,
+            program_bytes: 8,
+        })
+    );
+
+    let oob_program = [br(PREDICATE_TRUE, false, 5)?, exit()?];
+    let mut oob_runner = Runner::reset();
+    assert_eq!(
+        oob_runner.run(&oob_program),
+        Err(ProgramError::PcOutOfBounds {
+            step: 1,
+            pc: 40,
+            program_bytes: 16,
+        })
+    );
 
     Ok(())
 }

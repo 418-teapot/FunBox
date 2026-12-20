@@ -93,3 +93,4 @@ p1 = cmp.olt r1, r0   : f32
 @p0 r20 = load.ca generic[r15]   : u64
 @p1 r20 = load.ca generic[r15+8] : u64
 @pt r21 = load.ca generic[r15+8] : u64
+exit

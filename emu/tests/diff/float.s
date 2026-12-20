@@ -100,3 +100,4 @@ r1  = add r62, 0x00000001 : u64
 r57 = add.rne r1,  0x07 : f6e2m3fn
 r1  = add r62, 0x00000007 : u64
 r58 = add.rne r1,  r1 : f4e2m1fn
+exit

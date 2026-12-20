@@ -129,7 +129,7 @@ class UartBridge extends Module {
     VecInit((0 until 8).map(i => value(i * 8 + 7, i * 8)))(idx)
 
   private val retireWbFlags =
-    Cat(retireLatch.wbValid, 0.U(1.W), retireLatch.wbAddr)
+    Cat(retireLatch.wbValid, retireLatch.halted, retireLatch.wbAddr)
   private val retireMemFlags0 = Cat(
     retireLatch.memValid,
     retireLatch.memIsWrite,

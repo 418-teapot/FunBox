@@ -34,6 +34,12 @@ class DecoderSpec extends AnyFlatSpec {
   // @pt shared[r4+64] = store.wt r9 : u32:
   private val storeGolden = BigInt("022b700424000040", 16)
 
+  // @!p3 br -2:
+  private val brNegGolden = BigInt("0380300002fffffe", 16)
+
+  // exit:
+  private val exitGolden = BigInt("0400000000000000", 16)
+
   // p3 = cmp.lt r12, r29 : s32:
   //   opcode=0x05 << 55 = 0x0280_0000_0000_0000
   //   type=S32(3) << 50 = 0x000c_0000_0000_0000
@@ -247,8 +253,26 @@ class DecoderSpec extends AnyFlatSpec {
       dut.io.out.mem.accessWidth.expect(AccessWidth.W16.U)
       dut.io.out.mem.cache.expect(CachePolicy.Cg.U)
       dut.io.out.mem.pred.expect(3.U)
+      dut.io.out.predInv.expect(false.B)
       dut.io.out.mem.ext.expect(true.B)
       dut.io.out.mem.offset.expect("hfffff0".U)
+
+      val loadNeg = Encoding.encodeLoad(
+        space = AddressSpace.Global,
+        width = AccessWidth.W16,
+        cache = CachePolicy.Cg,
+        pred = 3,
+        predInv = true,
+        rd = 7,
+        base = 2,
+        ext = Extension.Sign,
+        offset = -16
+      )
+      dut.io.word.poke(loadNeg.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Lsu)
+      dut.io.out.predInv.expect(true.B)
+      dut.io.out.mem.pred.expect(3.U)
 
       val loadR0 = Encoding.encodeLoad(
         space = AddressSpace.Generic,
@@ -285,7 +309,68 @@ class DecoderSpec extends AnyFlatSpec {
       dut.io.out.mem.accessWidth.expect(AccessWidth.W32.U)
       dut.io.out.mem.cache.expect(CachePolicy.Wt.U)
       dut.io.out.mem.pred.expect(IsaConstants.PredTrue.U)
+      dut.io.out.predInv.expect(false.B)
       dut.io.out.mem.offset.expect(64.U)
+
+      val storeNeg = Encoding.encodeStore(
+        space = AddressSpace.Shared,
+        width = AccessWidth.W32,
+        cache = CachePolicy.Wt,
+        pred = IsaConstants.PredTrue,
+        predInv = true,
+        base = 4,
+        rs = 9,
+        offset = 64
+      )
+      dut.io.word.poke(storeNeg.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Lsu)
+      dut.io.out.predInv.expect(true.B)
+      dut.io.out.mem.pred.expect(IsaConstants.PredTrue.U)
+      dut.io.out.mem.isStore.expect(true.B)
+    }
+  }
+
+  it should "decode BR and EXIT with shared pred/predInv/offset and disable writebacks" in {
+    simulate(new Decoder) { dut =>
+      dut.io.word.poke(brNegGolden.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Bru)
+      dut.io.out.isExit.expect(false.B)
+      dut.io.out.wbEn.expect(false.B)
+      dut.io.out.predWbEn.expect(false.B)
+      dut.io.out.mem.pred.expect(3.U)
+      dut.io.out.predInv.expect(true.B)
+      dut.io.out.mem.offset.expect("hfffffe".U)
+
+      val brForward = Encoding.encodeBr(
+        pred = IsaConstants.PredTrue,
+        predInv = false,
+        offset = 4
+      )
+      dut.io.word.poke(brForward.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Bru)
+      dut.io.out.isExit.expect(false.B)
+      dut.io.out.wbEn.expect(false.B)
+      dut.io.out.predWbEn.expect(false.B)
+      dut.io.out.mem.pred.expect(IsaConstants.PredTrue.U)
+      dut.io.out.predInv.expect(false.B)
+      dut.io.out.mem.offset.expect(4.U)
+
+      dut.io.word.poke(exitGolden.U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Bru)
+      dut.io.out.isExit.expect(true.B)
+      dut.io.out.wbEn.expect(false.B)
+      dut.io.out.predWbEn.expect(false.B)
+
+      dut.io.word.poke(BigInt("047fffffffffffff", 16).U(64.W))
+      dut.clock.step()
+      dut.io.out.func.expect(FuncType.Bru)
+      dut.io.out.isExit.expect(true.B)
+      dut.io.out.wbEn.expect(false.B)
+      dut.io.out.predWbEn.expect(false.B)
     }
   }
 

@@ -38,3 +38,4 @@ r34 = add r32, r32 : s8
 r35 = add.sat r32, r32 : s8
 r0  = add r32, 0x1 : s8
 r36 = add r0,  r7 : u64
+exit

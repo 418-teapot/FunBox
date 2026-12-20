@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use isa::{Instruction, bytecode};
 use iss::cli::{collect_dumps, load_memory, write_dumps};
 use iss::memory::Memory;
-use iss::run::{RunError, Runner};
+use iss::run::{ProgramError, Runner};
 use iss::trace::{TraceLine, serialize_jsonl};
 
 mod args;
@@ -54,13 +54,13 @@ fn run() -> Result<(), String> {
 fn trace(
     instructions: &[Instruction],
     memory: Memory,
-) -> Result<(Vec<TraceLine>, Runner), RunError> {
+) -> Result<(Vec<TraceLine>, Runner), ProgramError> {
     let mut runner = Runner::with_memory(memory);
     let mut trace = Vec::with_capacity(instructions.len() + 1);
 
-    for instruction in instructions {
-        trace.push(TraceLine::from_step(&runner.step(instruction)?));
-    }
+    runner.run_each(instructions, |step| {
+        trace.push(TraceLine::from_step(step));
+    })?;
 
     trace.push(TraceLine::from_regs(runner.regs()));
 

@@ -2,7 +2,7 @@
 # RUN: cp %t.program.bin %t.unknown.bin
 # RUN: printf '\377\377\377\377\377\377\377\377' >> %t.unknown.bin
 # RUN: %not %fun-iss %t.unknown.bin -o %t.unknown.jsonl 2>&1 | %FileCheck %s --check-prefix=UNKNOWN
-# UNKNOWN: unknown.bin: at byte 24: 0xffffffffffffffff is not an instruction
+# UNKNOWN: unknown.bin: at byte 32: 0xffffffffffffffff is not an instruction
 # RUN: test ! -e %t.unknown.jsonl
 # RUN: head -c 12 %t.program.bin > %t.truncated.bin
 # RUN: %not %fun-iss %t.truncated.bin -o %t.truncated.jsonl 2>&1 | %FileCheck %s --check-prefix=TRUNCATED

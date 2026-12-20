@@ -10,6 +10,7 @@ const FULL: LoadFields = LoadFields {
     width: AccessWidth::W64,
     cache: CachePolicy::Cv,
     pred: PREDICATE_TRUE,
+    pred_inv: false,
     rd: 63,
     base: 62,
     ext: Extension::Sign,
@@ -21,6 +22,7 @@ const ZERO: LoadFields = LoadFields {
     width: AccessWidth::W8,
     cache: CachePolicy::Ca,
     pred: 0,
+    pred_inv: false,
     rd: 0,
     base: 0,
     ext: Extension::Zero,
@@ -40,6 +42,15 @@ fn load_encodes_documented_word_and_accessors() -> TestResult {
     assert_eq!(built.gpr_of("base"), Some(62));
     assert_eq!(built.extension_of("ext"), Some(Extension::Sign));
     assert_eq!(built.offset_of("offset"), Some(-1));
+    assert_eq!(built.flag_of("pred_inv"), Some(false));
+
+    let inverted = load(LoadFields {
+        pred_inv: true,
+        ..FULL
+    })?;
+    assert_eq!(inverted.word(), built.word() | (1 << 25));
+    assert_eq!(inverted.flag_of("pred_inv"), Some(true));
+    assert_eq!(decode(inverted.word())?, inverted);
 
     Ok(())
 }

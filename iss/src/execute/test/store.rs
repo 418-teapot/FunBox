@@ -1,5 +1,5 @@
 use super::TestResult;
-use crate::execute::{Effect, ExecuteError, Writeback, execute};
+use crate::execute::{ControlFlow, Effect, ExecuteError, Writeback, execute};
 use crate::memory::{Memory, MemoryAccess, MemoryError, MemoryOp};
 use crate::regs::Regs;
 use isa::test_utils::{LoadFields, StoreFields, load, store};
@@ -11,10 +11,50 @@ fn base_fields() -> StoreFields {
         width: AccessWidth::W32,
         cache: CachePolicy::Wb,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         base: 2,
         rs: 3,
         offset: 0,
     }
+}
+
+#[test]
+fn negated_predicate_store_inverts_guard_and_short_circuits_on_negated_pt()
+-> TestResult {
+    let mut memory = Memory::new();
+    memory.load(AddressSpace::Global, 0x1000, &[0; 4])?;
+
+    let mut regs = Regs::RESET;
+    regs.write_gpr(2, 0x1000);
+    regs.write_gpr(3, 0xdead_beef);
+    regs.write_predicate(0, false);
+
+    let active = store(StoreFields {
+        pred: 0,
+        pred_inv: true,
+        ..base_fields()
+    })?;
+    let eff = execute(&active, &mut regs, &mut memory)?;
+    assert!(eff.memory.is_some());
+    assert_eq!(
+        memory.read(AddressSpace::Global, 0x1000, AccessWidth::W32)?,
+        0xdead_beef
+    );
+
+    regs.write_gpr(2, u64::MAX);
+    let negated_pt = store(StoreFields {
+        pred: PREDICATE_TRUE,
+        pred_inv: true,
+        offset: 16,
+        ..base_fields()
+    })?;
+    assert!(
+        execute(&negated_pt, &mut regs, &mut memory)?
+            .memory
+            .is_none()
+    );
+
+    Ok(())
 }
 
 #[test]
@@ -39,6 +79,7 @@ fn predicated_false_store_short_circuits_without_address_or_memory_checks()
         Effect {
             writeback: None,
             memory: None,
+            control: ControlFlow::Next,
         }
     );
     assert_eq!(regs, reference_regs);
@@ -58,6 +99,7 @@ fn predicated_false_store_short_circuits_without_address_or_memory_checks()
         Effect {
             writeback: None,
             memory: None,
+            control: ControlFlow::Next,
         }
     );
     assert_eq!(memory, reference_mem);
@@ -104,6 +146,7 @@ fn store_truncates_value_by_width_and_writes_little_endian() -> TestResult {
                     value: expected_value,
                     cache: CachePolicy::Wb,
                 }),
+                control: ControlFlow::Next,
             }
         );
     }
@@ -172,6 +215,7 @@ fn store_supports_all_writable_spaces_cache_policies_and_offsets() -> TestResult
                     value,
                     cache,
                 }),
+                control: ControlFlow::Next,
             }
         );
         assert_eq!(memory.read(space, addr, AccessWidth::W32)?, value);
@@ -205,6 +249,7 @@ fn store_reads_r0_as_zero_for_source_and_base_and_loads_back() -> TestResult {
                 value: 0,
                 cache: CachePolicy::Wb,
             }),
+            control: ControlFlow::Next,
         }
     );
 
@@ -223,6 +268,7 @@ fn store_reads_r0_as_zero_for_source_and_base_and_loads_back() -> TestResult {
         width: AccessWidth::W32,
         cache: CachePolicy::Ca,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         rd: 6,
         base: 0,
         ext: Extension::Sign,

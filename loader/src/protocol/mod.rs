@@ -51,6 +51,17 @@ const RETIRE_PAYLOAD_LEN: usize = 43;
 const IMEM_REQ_PAYLOAD_LEN: usize = 8;
 const DMEM_REQ_PAYLOAD_LEN: usize = 18;
 
+/// Decoded GPR writeback fields from `RSP_EV_RETIRE`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GprWriteback {
+    /// Whether the instruction wrote back to a GPR.
+    pub valid: bool,
+    /// Target GPR index (`0..64`).
+    pub addr: usize,
+    /// Value written back to the GPR.
+    pub data: u64,
+}
+
 /// Decoded predicate writeback fields from `RSP_EV_RETIRE` `mem_flags1`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PredicateWriteback {
@@ -69,12 +80,10 @@ pub struct RetireEvent {
     pub pc: u64,
     /// Retired 64-bit instruction word.
     pub word: u64,
-    /// Whether the instruction wrote back to a GPR.
-    pub wb_valid: bool,
-    /// Target GPR index (`0..64`).
-    pub wb_addr: usize,
-    /// Value written back to the GPR.
-    pub wb_data: u64,
+    /// GPR writeback fields packed in `wb_flags` and `wb_data`.
+    pub wb: GprWriteback,
+    /// Whether this instruction halted execution (`exit`).
+    pub halted: bool,
     /// Predicate writeback fields packed in `mem_flags1`.
     pub pred_wb: PredicateWriteback,
     /// Whether the instruction performed a data memory access.
@@ -188,9 +197,12 @@ fn decode_retire(payload: &[u8]) -> Result<RetireEvent, String> {
     Ok(RetireEvent {
         pc: read_u64_le(payload, 0)?,
         word: read_u64_le(payload, 8)?,
-        wb_valid: (wb_flags & 0x80) != 0,
-        wb_addr: usize::from(wb_flags & 0x3F),
-        wb_data: read_u64_le(payload, 17)?,
+        wb: GprWriteback {
+            valid: (wb_flags & 0x80) != 0,
+            addr: usize::from(wb_flags & 0x3F),
+            data: read_u64_le(payload, 17)?,
+        },
+        halted: (wb_flags & 0x40) != 0,
         pred_wb: PredicateWriteback {
             valid: (mem_flags1 & 0x80) != 0,
             addr: usize::from((mem_flags1 >> 4) & 0x07),

@@ -40,6 +40,12 @@ enum Operand {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct BranchTarget {
+    pub(super) label: String,
+    pub(super) position: usize,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct Mismatch {
     pub(super) progress: usize,
     pub(super) position: usize,
@@ -82,6 +88,7 @@ pub(super) struct Template {
     operands: Vec<Operand>,
     suffix: Option<Operand>,
     lead: Option<&'static FieldSpec>,
+    lead_inv: Option<&'static FieldSpec>,
 }
 
 impl Template {
@@ -98,6 +105,7 @@ impl Template {
         let pieces = split(spec);
         let (name, split) = halves(spec, &pieces);
         let (lead, lhs_start) = lead_of(spec, &pieces[..name]);
+        let lead_inv = lead.and_then(|_| spec.field("pred_inv"));
         let lhs = lhs_of(spec, &pieces[lhs_start..name]);
         let (operands_end, suffix) = suffix_of(&pieces[split..], split);
         let mut seen: Vec<&'static str> = Vec::new();
@@ -158,6 +166,17 @@ impl Template {
             spec.name
         );
 
+        if let Some(inv) = lead_inv {
+            assert!(
+                inv.kind == FieldKind::Bool,
+                "the template of {} expects {:?} to carry Bool, not {:?}",
+                spec.name,
+                inv.name,
+                inv.kind
+            );
+            assert_once(spec, &mut seen, inv.name);
+        }
+
         for element in spec.format.elements {
             assert!(
                 seen.contains(&element.label),
@@ -186,6 +205,7 @@ impl Template {
             operands,
             suffix,
             lead,
+            lead_inv,
         }
     }
 
@@ -201,18 +221,24 @@ impl Template {
     pub(super) fn read_after_lead(
         &self,
         cursor: &mut Cursor<'_>,
-        lead_value: Option<Value>,
-    ) -> Result<Instruction, Mismatch> {
+        lead_value: Option<(Value, bool)>,
+    ) -> Result<(Instruction, Option<BranchTarget>), Mismatch> {
         let mut builder = self.spec.builder();
         let mut parsed_cond: Option<ParsedCondition<'_>> = None;
+        let mut branch_target: Option<BranchTarget> = None;
 
         if let Some(field) = self.lead {
-            let value = lead_value.unwrap_or(Value::Predicate(PREDICATE_TRUE));
+            let (value, inv) =
+                lead_value.unwrap_or((Value::Predicate(PREDICATE_TRUE), false));
             builder = set(builder, field.name, value)?;
+            if let Some(inv_field) = self.lead_inv {
+                builder = set(builder, inv_field.name, Value::Flag(inv))?;
+            }
         }
 
         if let Some(lhs) = self.lhs {
-            builder = self.read_operand(cursor, lhs, builder)?;
+            builder =
+                self.read_operand(cursor, lhs, builder, &mut branch_target)?;
             cursor.skip_blanks();
             read_literal(cursor, "=")?;
             cursor.skip_blanks();
@@ -242,7 +268,13 @@ impl Template {
             }
         }
 
-        self.read_operands(cursor, builder, parsed_cond)
+        let instruction = self.read_operands(
+            cursor,
+            builder,
+            parsed_cond,
+            &mut branch_target,
+        )?;
+        Ok((instruction, branch_target))
     }
 
     fn read_operand(
@@ -250,9 +282,17 @@ impl Template {
         cursor: &mut Cursor<'_>,
         operand: Operand,
         builder: WordBuilder,
+        branch_target: &mut Option<BranchTarget>,
     ) -> Result<WordBuilder, Mismatch> {
         match operand {
             Operand::Field(field) => {
+                if self.spec.operation == Operation::Br
+                    && field.kind == FieldKind::Offset
+                {
+                    let target = read_branch_label(cursor)?;
+                    *branch_target = Some(target);
+                    return set(builder, field.name, Value::Offset(0));
+                }
                 set(builder, field.name, read_value(cursor, field)?)
             }
             Operand::Element(element) => {
@@ -266,6 +306,7 @@ impl Template {
         cursor: &mut Cursor<'_>,
         mut builder: WordBuilder,
         parsed_cond: Option<ParsedCondition<'_>>,
+        branch_target: &mut Option<BranchTarget>,
     ) -> Result<Instruction, Mismatch> {
         if let Some(character) = cursor.peek()
             && !character.is_whitespace()
@@ -320,7 +361,8 @@ impl Template {
                 ));
             }
 
-            builder = self.read_operand(cursor, operand, builder)?;
+            builder =
+                self.read_operand(cursor, operand, builder, branch_target)?;
         }
 
         let mut suffix_pos = None;
@@ -329,7 +371,8 @@ impl Template {
             read_literal(cursor, ":")?;
             cursor.skip_blanks();
             suffix_pos = Some(cursor.pos());
-            builder = self.read_operand(cursor, suffix, builder)?;
+            builder =
+                self.read_operand(cursor, suffix, builder, branch_target)?;
         }
 
         cursor.skip_blanks();
@@ -381,9 +424,19 @@ impl Template {
 
     /// Writes the canonical text of `instruction`.
     pub(super) fn write(&self, instruction: &Instruction) -> String {
+        self.write_with_branch_label(instruction, None)
+    }
+
+    /// Writes the text of `instruction`, replacing an `Offset` operand with
+    /// `branch_label` when provided.
+    pub(super) fn write_with_branch_label(
+        &self,
+        instruction: &Instruction,
+        branch_label: Option<&str>,
+    ) -> String {
         let mut text = String::new();
         let from = self.lead.map_or(0, |field| {
-            if states_predicate(instruction, field) {
+            if states_predicate(instruction, field, self.lead_inv) {
                 0
             } else {
                 self.lhs_start
@@ -404,6 +457,10 @@ impl Template {
                         || index < self.lhs_start
                     {
                         write_modifier(&mut text, instruction, field, value);
+                    } else if field.kind == FieldKind::Offset
+                        && let Some(label) = branch_label
+                    {
+                        text.push_str(label);
                     } else {
                         write_operand(&mut text, value);
                     }
@@ -418,10 +475,55 @@ impl Template {
     }
 }
 
+pub(super) fn is_label_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn read_branch_label(
+    cursor: &mut Cursor<'_>,
+) -> Result<BranchTarget, Mismatch> {
+    let start = cursor.pos();
+    if !cursor.eat("^") {
+        let token = cursor.take_while(is_operand_char);
+        if token.is_empty() {
+            return Err(Mismatch::at(
+                start,
+                SourceErrorKind::Expected("a label".to_owned()),
+            ));
+        }
+        return Err(Mismatch::at(
+            start,
+            SourceErrorKind::InvalidLabel(token.to_owned()),
+        ));
+    }
+
+    let name = cursor.take_while(is_operand_char);
+    if !is_label_name(name) {
+        return Err(Mismatch::at(
+            start,
+            SourceErrorKind::InvalidLabel(format!("^{name}")),
+        ));
+    }
+
+    Ok(BranchTarget {
+        label: name.to_owned(),
+        position: start,
+    })
+}
+
 pub(super) fn read_leading_predicate(
     cursor: &mut Cursor<'_>,
-) -> Result<Value, Mismatch> {
-    read_predicate_in(cursor, |character| !character.is_whitespace())
+) -> Result<(Value, bool), Mismatch> {
+    let inv = cursor.eat("!");
+    let value =
+        read_predicate_in(cursor, |character| !character.is_whitespace())?;
+
+    Ok((value, inv))
 }
 
 fn halves(spec: &'static InstructionSpec, pieces: &[Piece]) -> (usize, usize) {
@@ -523,9 +625,17 @@ fn suffix_of(tail: &[Piece], split: usize) -> (usize, Option<Operand>) {
     }
 }
 
-fn states_predicate(instruction: &Instruction, field: &FieldSpec) -> bool {
+fn states_predicate(
+    instruction: &Instruction,
+    field: &FieldSpec,
+    inv_field: Option<&FieldSpec>,
+) -> bool {
+    let inv = inv_field
+        .and_then(|inv| instruction.flag_of(inv.name))
+        .unwrap_or(false);
+
     match instruction.value(field.name) {
-        Some(Value::Predicate(index)) => index != PREDICATE_TRUE,
+        Some(Value::Predicate(index)) => index != PREDICATE_TRUE || inv,
         _ => false,
     }
 }
@@ -1269,6 +1379,9 @@ fn write_modifier(
         }
         (FieldKind::Space, Value::Space(space)) => text.push_str(space.name()),
         (FieldKind::Predicate, Value::Predicate(index)) => {
+            if instruction.flag_of("pred_inv") == Some(true) {
+                text.push('!');
+            }
             write_predicate(text, index);
         }
         (FieldKind::Cache, Value::Cache(policy))
@@ -1359,8 +1472,14 @@ fn write_operand(text: &mut String, value: Value) {
         Value::Immediate(immediate) => {
             let _ = write!(text, "0x{immediate:08x}");
         }
-        Value::Offset(_)
-        | Value::Condition(_)
+        Value::Offset(offset) => {
+            if offset > 0 {
+                let _ = write!(text, "+{offset}");
+            } else {
+                let _ = write!(text, "{offset}");
+            }
+        }
+        Value::Condition(_)
         | Value::Space(_)
         | Value::Width(_)
         | Value::Cache(_)

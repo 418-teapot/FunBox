@@ -59,4 +59,5 @@ class RetireTrace extends Bundle {
   val memWidth = UInt(Format.Load.Width.width.W)
   val memValue = UInt(IsaConstants.Xlen.W)
   val memCache = UInt(Format.Load.Cache.width.W)
+  val halted = Bool()
 }

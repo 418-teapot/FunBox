@@ -63,22 +63,22 @@ fn retire_to_writeback(
     obs: RetireEvent,
     step: usize,
 ) -> Result<Option<Writeback>, String> {
-    if obs.wb_valid && obs.pred_wb.valid {
+    if obs.wb.valid && obs.pred_wb.valid {
         return Err(format!(
             "step {step}: simultaneous FPGA GPR (r{}) and predicate (p{}) writeback",
-            obs.wb_addr, obs.pred_wb.addr
+            obs.wb.addr, obs.pred_wb.addr
         ));
     }
-    if obs.wb_valid {
-        if obs.wb_addr >= GPR_COUNT {
+    if obs.wb.valid {
+        if obs.wb.addr >= GPR_COUNT {
             return Err(format!(
                 "step {step}: invalid FPGA writeback register r{}",
-                obs.wb_addr
+                obs.wb.addr
             ));
         }
         return Ok(Some(Writeback::Gpr {
-            register: obs.wb_addr,
-            value: obs.wb_data,
+            register: obs.wb.addr,
+            value: obs.wb.data,
         }));
     }
     if obs.pred_wb.valid {
@@ -189,34 +189,6 @@ fn handle_dmem_req<T: Transport>(
 
 const MAX_POLLS_PER_STEP: usize = 64;
 
-fn poll_final_pc<T: Transport>(
-    client: &mut Client<T>,
-    polls: &mut usize,
-) -> Result<u64, String> {
-    for _ in 0..MAX_POLLS_PER_STEP {
-        *polls += 1;
-        match client.poll()? {
-            PollEvent::ImemReq { addr } => return Ok(addr),
-            PollEvent::Busy => {}
-            PollEvent::Retire(obs) => {
-                return Err(format!(
-                    "core did not return to sFetch after final instruction: received unexpected EV_RETIRE at pc 0x{}",
-                    hex(obs.pc)
-                ));
-            }
-            PollEvent::DmemReq(req) => {
-                return Err(format!(
-                    "core did not return to sFetch after final instruction: received unexpected EV_DMEM_REQ at addr 0x{}",
-                    hex(req.addr)
-                ));
-            }
-        }
-    }
-    Err(format!(
-        "timed out waiting for final sFetch after {MAX_POLLS_PER_STEP} polls"
-    ))
-}
-
 fn execute_on_fpga<T: Transport, F>(
     client: &mut Client<T>,
     instructions: &[Instruction],
@@ -235,7 +207,7 @@ where
     let mut polls = 0_usize;
     let mut step_polls = 0_usize;
 
-    while retired_count < instructions.len() {
+    let final_pc = loop {
         if step_polls >= MAX_POLLS_PER_STEP {
             return Err(format!(
                 "timed out at step {retired_count} after {MAX_POLLS_PER_STEP} polls without retirement"
@@ -253,8 +225,8 @@ where
             }
             PollEvent::Retire(obs) => {
                 on_retire(retired_count, obs)?;
-                if obs.wb_valid && obs.wb_addr != 0 && obs.wb_addr < GPR_COUNT {
-                    shadow_regs[obs.wb_addr] = obs.wb_data;
+                if obs.wb.valid && obs.wb.addr != 0 && obs.wb.addr < GPR_COUNT {
+                    shadow_regs[obs.wb.addr] = obs.wb.data;
                 }
                 if obs.pred_wb.valid
                     && obs.pred_wb.addr != PREDICATE_TRUE
@@ -264,11 +236,12 @@ where
                 }
                 retired_count += 1;
                 step_polls = 0;
+                if obs.halted {
+                    break obs.pc;
+                }
             }
         }
-    }
-
-    let final_pc = poll_final_pc(client, &mut polls)?;
+    };
 
     Ok(ExecFinalState {
         pc: final_pc,
@@ -284,7 +257,7 @@ where
 /// # Errors
 ///
 /// Returns an error if UART communication fails, a memory access fails, an
-/// invalid retirement field is observed, or the core fails to return to fetch.
+/// invalid retirement field is observed, or the core fails to halt at `exit`.
 pub fn run_program<T: Transport>(
     client: &mut Client<T>,
     instructions: &[Instruction],
@@ -303,15 +276,13 @@ pub fn run_program<T: Transport>(
                     hex(obs.word)
                 )
             })?;
+            let offset = usize::try_from(obs.pc).map_err(|_| {
+                format!("step {step}: pc 0x{} overflows usize", hex(obs.pc))
+            })?;
             let writeback = retire_to_writeback(obs, step)?;
             let mem_access = retire_to_memory_access(obs, step)?;
             trace.push(TraceLine::step(
-                step,
-                step * INSTR_BYTES,
-                obs.pc,
-                &inst,
-                writeback,
-                mem_access,
+                step, offset, obs.pc, &inst, writeback, mem_access,
             ));
             Ok(())
         },
@@ -339,10 +310,10 @@ fn compare_writeback(
     obs: RetireEvent,
     exp: &Step,
 ) -> Result<(), String> {
-    if obs.wb_valid && obs.pred_wb.valid {
+    if obs.wb.valid && obs.pred_wb.valid {
         return Err(format!(
             "{prefix}: simultaneous GPR (r{}) and predicate (p{}) writeback on FPGA",
-            obs.wb_addr, obs.pred_wb.addr
+            obs.wb.addr, obs.pred_wb.addr
         ));
     }
     match exp.writeback {
@@ -355,32 +326,32 @@ fn compare_writeback(
                     hex(value)
                 ));
             }
-            if !obs.wb_valid {
+            if !obs.wb.valid {
                 return Err(format!(
                     "{prefix}: wbValid mismatch: FPGA=false != ISS=true (r{register} = 0x{})",
                     hex(value)
                 ));
             }
-            if obs.wb_addr != register {
+            if obs.wb.addr != register {
                 return Err(format!(
                     "{prefix}: wbAddr mismatch: FPGA=r{} != ISS=r{register}",
-                    obs.wb_addr
+                    obs.wb.addr
                 ));
             }
-            if obs.wb_data != value {
+            if obs.wb.data != value {
                 return Err(format!(
                     "{prefix}: wbData mismatch: FPGA=0x{} != ISS=0x{}",
-                    hex(obs.wb_data),
+                    hex(obs.wb.data),
                     hex(value)
                 ));
             }
         }
         Some(Writeback::Predicate { register, value }) => {
-            if obs.wb_valid {
+            if obs.wb.valid {
                 return Err(format!(
                     "{prefix}: writeback kind mismatch: FPGA wrote r{} = 0x{} != ISS p{register} = {value}",
-                    obs.wb_addr,
-                    hex(obs.wb_data)
+                    obs.wb.addr,
+                    hex(obs.wb.data)
                 ));
             }
             if !obs.pred_wb.valid {
@@ -402,11 +373,11 @@ fn compare_writeback(
             }
         }
         None => {
-            if obs.wb_valid {
+            if obs.wb.valid {
                 return Err(format!(
                     "{prefix}: wbValid mismatch: FPGA=true (r{} = 0x{}) != ISS=false",
-                    obs.wb_addr,
-                    hex(obs.wb_data)
+                    obs.wb.addr,
+                    hex(obs.wb.data)
                 ));
             }
             if obs.pred_wb.valid {
@@ -510,6 +481,12 @@ fn compare_step(
             hex(exp.instruction.word())
         ));
     }
+    if obs.halted != exp.halted {
+        return Err(format!(
+            "{prefix}: halted mismatch: FPGA={} != ISS={}",
+            obs.halted, exp.halted
+        ));
+    }
 
     compare_writeback(&prefix, obs, exp)?;
     compare_memory_access(&prefix, obs, exp)?;
@@ -528,17 +505,43 @@ pub fn diff_program<T: Transport>(
     memory: Memory,
 ) -> Result<DiffResult, String> {
     let mut runner = Runner::with_memory(memory.clone());
+    let mut steps = 0_usize;
 
-    let final_state =
-        execute_on_fpga(client, instructions, memory, |step_idx, obs| {
-            let inst = instructions.get(step_idx).ok_or_else(|| {
-                format!("FPGA retired unexpected extra instruction #{step_idx}")
+    let final_state = execute_on_fpga(
+        client,
+        instructions,
+        memory,
+        |step_idx, obs| {
+            let pc = runner.regs().read_pc();
+            let instr_bytes = INSTR_BYTES as u64;
+            if !pc.is_multiple_of(instr_bytes) {
+                return Err(format!(
+                    "step {step_idx}: unaligned ISS pc 0x{}",
+                    hex(pc)
+                ));
+            }
+            let word_idx = usize::try_from(pc / instr_bytes).map_err(|_| {
+                format!("step {step_idx}: ISS pc 0x{} overflows usize", hex(pc))
+            })?;
+            let inst = instructions.get(word_idx).ok_or_else(|| {
+                format!(
+                    "step {step_idx}: ISS pc 0x{} out of range (program has {} instructions)",
+                    hex(pc),
+                    instructions.len()
+                )
             })?;
             let exp = runner.step(inst).map_err(|error| {
                 format!("ISS execution failed at step {step_idx}: {error}")
             })?;
-            compare_step(step_idx, obs, &exp)
-        })?;
+            compare_step(step_idx, obs, &exp)?;
+            steps += 1;
+            Ok(())
+        },
+    )?;
+
+    if !runner.is_halted() {
+        return Err("FPGA halted before ISS executed exit".to_owned());
+    }
 
     let iss_pc = runner.regs().read_pc();
     if final_state.pc != iss_pc {
@@ -581,7 +584,7 @@ pub fn diff_program<T: Transport>(
     }
 
     Ok(DiffResult {
-        steps: instructions.len(),
+        steps,
         polls: final_state.polls,
         memory: final_state.memory,
         regs: final_state.regs,

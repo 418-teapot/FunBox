@@ -8,7 +8,7 @@ import funbox.isa._
 
 /** Execution unit dispatch target selected by instruction decoding. */
 object FuncType extends ChiselEnum {
-  val None, Alu, Fpu, Lsu = Value
+  val None, Alu, Fpu, Lsu, Bru = Value
 }
 
 /** Memory access control fields decoded for load/store instructions. */
@@ -40,6 +40,8 @@ class DecodedInst extends Bundle {
   val rd = UInt(IsaConstants.GprAddrWidth.W)
   val wbEn = Bool()
   val predWbEn = Bool()
+  val predInv = Bool()
+  val isExit = Bool()
   val mem = new MemCtrl
 }
 
@@ -79,7 +81,11 @@ class Decoder extends Module {
   require(Format.Load.Width == Format.Store.Width)
   require(Format.Load.Cache == Format.Store.Cache)
   require(Format.Load.Pred == Format.Store.Pred)
+  require(Format.Load.Pred == Format.Br.Pred)
+  require(Format.Load.PredInv == Format.Store.PredInv)
+  require(Format.Load.PredInv == Format.Br.PredInv)
   require(Format.Load.Offset == Format.Store.Offset)
+  require(Format.Load.Offset == Format.Br.Offset)
 
   val io = IO(new DecoderIO)
 
@@ -92,7 +98,8 @@ class Decoder extends Module {
       isStore: Option[Boolean],
       wbEn: Boolean,
       isCmp: Boolean = false,
-      predWbEn: Boolean = false
+      predWbEn: Boolean = false,
+      isExit: Boolean = false
   ) extends DecodePattern {
     override def bitPat: BitPat =
       BitPat(opcode.U(Format.Opcode.width.W)) ## typePat
@@ -152,6 +159,12 @@ class Decoder extends Module {
     override def name: String = "predWbEn"
     override def default: BitPat = n
     override def genTable(p: InstPattern): BitPat = if (p.predWbEn) y else n
+  }
+
+  private object IsExitField extends BoolDecodeField[InstPattern] {
+    override def name: String = "isExit"
+    override def default: BitPat = n
+    override def genTable(p: InstPattern): BitPat = if (p.isExit) y else n
   }
 
   private val intTypePat = BitPat("b00???")
@@ -251,6 +264,23 @@ class Decoder extends Module {
       useImm = None,
       isStore = Some(true),
       wbEn = false
+    ),
+    InstPattern(
+      Opcode.Br,
+      anyTypePat,
+      FuncType.Bru,
+      useImm = None,
+      isStore = None,
+      wbEn = false
+    ),
+    InstPattern(
+      Opcode.Exit,
+      anyTypePat,
+      FuncType.Bru,
+      useImm = None,
+      isStore = None,
+      wbEn = false,
+      isExit = true
     )
   ) ++ fpPatterns
 
@@ -263,7 +293,8 @@ class Decoder extends Module {
       IsStoreField,
       WbEnField,
       IsCmpField,
-      PredWbEnField
+      PredWbEnField,
+      IsExitField
     )
   )
 
@@ -303,6 +334,8 @@ class Decoder extends Module {
   io.out.wbEn := ctrl(WbEnField) && !instInvalid && (Format.RR.Rd(w) =/= 0.U)
   io.out.predWbEn :=
     ctrl(PredWbEnField) && !instInvalid && (rawPd =/= IsaConstants.PredTrue.U)
+  io.out.predInv := Format.Load.PredInv.bit(w)
+  io.out.isExit := ctrl(IsExitField) && !instInvalid
   io.out.mem.isStore := ctrl(IsStoreField)
   io.out.mem.space := Format.Load.Space(w)
   io.out.mem.accessWidth := Format.Load.Width(w)

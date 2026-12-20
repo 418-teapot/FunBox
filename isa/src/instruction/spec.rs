@@ -16,6 +16,10 @@ pub enum Operation {
     Store,
     /// Compare two typed operands into a predicate.
     Cmp,
+    /// Branch by a signed instruction-count offset.
+    Br,
+    /// Halt execution.
+    Exit,
 }
 
 /// The static definition of one instruction.
@@ -145,7 +149,8 @@ static FORMAT_LOAD: FormatSpec = FormatSpec {
         field("pred", 46, 44, FieldKind::Predicate),
         field("rd", 43, 38, FieldKind::Gpr),
         field("base", 37, 32, FieldKind::Gpr),
-        field("reserved", 31, 25, FieldKind::Reserved),
+        field("reserved", 31, 26, FieldKind::Reserved),
+        field("pred_inv", 25, 25, FieldKind::Bool),
         field("ext", 24, 24, FieldKind::Extension),
         field("offset", 23, 0, FieldKind::Offset),
     ],
@@ -181,7 +186,8 @@ static FORMAT_STORE: FormatSpec = FormatSpec {
         field("reserved0", 43, 38, FieldKind::Reserved),
         field("base", 37, 32, FieldKind::Gpr),
         field("rs", 31, 26, FieldKind::Gpr),
-        field("reserved1", 25, 24, FieldKind::Reserved),
+        field("pred_inv", 25, 25, FieldKind::Bool),
+        field("reserved1", 24, 24, FieldKind::Reserved),
         field("offset", 23, 0, FieldKind::Offset),
     ],
     elements: &[
@@ -234,6 +240,34 @@ static FORMAT_CMP_RI: FormatSpec = FormatSpec {
         field("pd", 40, 38, FieldKind::Predicate),
         field("rs1", 37, 32, FieldKind::Gpr),
         field("imm", 31, 0, FieldKind::Immediate),
+    ],
+    elements: &[],
+};
+
+/// The branch format: conditionally branches by a signed instruction-count
+/// `offset`.
+static FORMAT_BR: FormatSpec = FormatSpec {
+    name: "Br",
+    assembly: "@{pred} {name} {offset}",
+    fields: &[
+        field("opcode", 63, 55, FieldKind::Opcode),
+        field("reserved0", 54, 47, FieldKind::Reserved),
+        field("pred", 46, 44, FieldKind::Predicate),
+        field("reserved1", 43, 26, FieldKind::Reserved),
+        field("pred_inv", 25, 25, FieldKind::Bool),
+        field("reserved2", 24, 24, FieldKind::Reserved),
+        field("offset", 23, 0, FieldKind::Offset),
+    ],
+    elements: &[],
+};
+
+/// The exit format: halts program execution unconditionally.
+static FORMAT_EXIT: FormatSpec = FormatSpec {
+    name: "Exit",
+    assembly: "{name}",
+    fields: &[
+        field("opcode", 63, 55, FieldKind::Opcode),
+        field("reserved", 54, 0, FieldKind::Reserved),
     ],
     elements: &[],
 };
@@ -292,9 +326,28 @@ pub static CMP_RI: InstructionSpec = InstructionSpec {
     opcode: 0x06,
 };
 
+/// The `br` instruction, in the branch format.
+pub static BR: InstructionSpec = InstructionSpec {
+    id: "Br",
+    name: "br",
+    operation: Operation::Br,
+    format: &FORMAT_BR,
+    opcode: 0x07,
+};
+
+/// The `exit` instruction, in the exit format.
+pub static EXIT: InstructionSpec = InstructionSpec {
+    id: "Exit",
+    name: "exit",
+    operation: Operation::Exit,
+    format: &FORMAT_EXIT,
+    opcode: 0x08,
+};
+
 /// Every instruction the core implements.
-pub static INSTRUCTIONS: &[&InstructionSpec] =
-    &[&ADD_RR, &ADD_RI, &LOAD, &STORE, &CMP_RR, &CMP_RI];
+pub static INSTRUCTIONS: &[&InstructionSpec] = &[
+    &ADD_RR, &ADD_RI, &LOAD, &STORE, &CMP_RR, &CMP_RI, &BR, &EXIT,
+];
 
 /// The instructions the ISA calls `name`.
 pub fn find(name: &str) -> impl Iterator<Item = &'static InstructionSpec> {

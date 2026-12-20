@@ -24,7 +24,8 @@ class FunBoxSpec extends AnyFlatSpec {
       memWidth: Int,
       memCache: Int,
       memAddr: BigInt,
-      memValue: BigInt
+      memValue: BigInt,
+      halted: Boolean = false
   )
 
   private case class DmemReqEvent(
@@ -143,7 +144,8 @@ class FunBoxSpec extends AnyFlatSpec {
       memWidth = memFlags0 & 0x03,
       memCache = memFlags1 & 0x07,
       memAddr = decodeLe64(p.slice(27, 35)),
-      memValue = decodeLe64(p.slice(35, 43))
+      memValue = decodeLe64(p.slice(35, 43)),
+      halted = (wbFlags & 0x40) != 0
     )
   }
 
@@ -177,10 +179,14 @@ class FunBoxSpec extends AnyFlatSpec {
   private def runProgram(
       dut: FunBox,
       program: Seq[BigInt],
-      onDmemReq: DmemReqEvent => BigInt
+      onDmemReq: DmemReqEvent => BigInt,
+      stopOnHalt: Boolean = false,
+      maxRetires: Int = 64
   ): Seq[RetireEvent] = {
     var retired = Seq.empty[RetireEvent]
-    while (retired.length < program.length) {
+    var halted = false
+    val limit = if (stopOnHalt) maxRetires else program.length
+    while (!halted && retired.length < limit) {
       val (status, payload) = pollUntilEvent(dut)
       status match {
         case UartProtocol.RspEvImemReq =>
@@ -195,7 +201,11 @@ class FunBoxSpec extends AnyFlatSpec {
           sendCmd(dut, UartProtocol.CmdDmemResp, encodeLe64(rdata))
           assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
         case UartProtocol.RspEvRetire =>
-          retired = retired :+ parseRetire(payload)
+          val ev = parseRetire(payload)
+          retired = retired :+ ev
+          if (stopOnHalt) {
+            halted = ev.halted
+          }
         case other =>
           fail(f"Unexpected poll event 0x$other%02x")
       }
@@ -480,6 +490,69 @@ class FunBoxSpec extends AnyFlatSpec {
       assert(retiresAfterReset.length == 1)
       assert(
         !retiresAfterReset.head.memValid && !retiresAfterReset.head.wbValid
+      )
+    }
+  }
+
+  it should "pack halted bit 6 in 43-byte RSP_EV_RETIRE and execute branch loop to exit" in {
+    simulate(new FunBox) { dut =>
+      dut.io.baudCycles.poke(testBaud.U)
+      dut.io.uartRx.poke(true.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+      dut.clock.step(2)
+
+      sendCmd(dut, UartProtocol.CmdReset)
+      assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
+
+      val prog = Seq(
+        Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 2L),
+        Encoding.encodeAddi(
+          OperandType.S64,
+          rd = 1,
+          rs1 = 1,
+          imm = 0xffffffffL
+        ),
+        Encoding.encodeCmpi(
+          OperandType.S64,
+          Condition.Ogt,
+          pd = 0,
+          rs1 = 1,
+          imm = 0L
+        ),
+        Encoding.encodeBr(pred = 0, predInv = false, offset = -2),
+        Encoding.encodeExit()
+      )
+
+      val retires = runProgram(
+        dut,
+        prog,
+        req => fail(s"Unexpected dmem req: $req"),
+        stopOnHalt = true
+      )
+
+      assert(retires.length == 8)
+      assert(!retires.dropRight(1).exists(_.halted))
+      assert(retires.last.halted)
+      assert(retires.last.pc == 32)
+      assert(
+        !retires.last.wbValid && !retires.last.predWbValid && !retires.last.memValid
+      )
+
+      sendCmd(dut, UartProtocol.CmdPoll)
+      assert(recvRsp(dut) == (UartProtocol.RspEvBusy, Seq.empty))
+
+      sendCmd(dut, UartProtocol.CmdReset)
+      assert(recvRsp(dut) == (UartProtocol.RspAck, Seq.empty))
+      val afterReset = runProgram(
+        dut,
+        Seq(Encoding.encodeExit()),
+        req => fail(s"Unexpected dmem req: $req"),
+        stopOnHalt = true
+      )
+      assert(
+        afterReset.length == 1 && afterReset.head.halted && afterReset.head.pc == 0
       )
     }
   }

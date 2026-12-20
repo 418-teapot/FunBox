@@ -13,14 +13,14 @@ class CoreIO extends Bundle {
 }
 
 /** Non-pipelined FSM (`sFetch -> sDecodeRead -> sRegRead -> sExecute ->
-  * [sFpWait | sMemReq -> sMemWait] -> sRetire`).
+  * [sFpWait | sMemReq -> sMemWait] -> sRetire [-> sHalted]`).
   */
 class Core extends Module {
   val io = IO(new CoreIO)
 
   private object State extends ChiselEnum {
     val sFetch, sDecodeRead, sRegRead, sExecute, sFpWait, sMemReq, sMemWait,
-        sRetire = Value
+        sRetire, sHalted = Value
   }
 
   private val state = RegInit(State.sFetch)
@@ -37,12 +37,15 @@ class Core extends Module {
   private val memValidReg = RegInit(false.B)
   private val memAddrReg = RegInit(0.U(IsaConstants.Xlen.W))
   private val memValueReg = RegInit(0.U(IsaConstants.Xlen.W))
+  private val nextPcReg = RegInit(0.U(IsaConstants.PcWidth.W))
+  private val haltedReg = RegInit(false.B)
 
   private val decoder = Module(new Decoder)
   private val regFile = Module(new RegFile)
   private val alu = Module(new Alu)
   private val fpu = Module(new Fpu)
   private val lsu = Module(new Lsu)
+  private val bru = Module(new Bru)
 
   // Decode and synchronous RegFile read overlap in `sDecodeRead`.
   decoder.io.word := io.imem.resp.bits
@@ -82,7 +85,14 @@ class Core extends Module {
   lsu.io.ext := decReg.mem.ext
   lsu.io.rdata := io.dmem.resp.bits.rdata
 
-  private val doLsu = (decReg.func === FuncType.Lsu) && regFile.io.predRdata
+  private val predTaken = regFile.io.predRdata ^ decReg.predInv
+  private val doLsu = (decReg.func === FuncType.Lsu) && predTaken
+
+  bru.io.pc := pc
+  bru.io.offset := decReg.mem.offset
+  bru.io.isBranch := (decReg.func === FuncType.Bru) && !decReg.isExit
+  bru.io.predTaken := predTaken
+  bru.io.isExit := (decReg.func === FuncType.Bru) && decReg.isExit
 
   io.imem.req.valid := (state === State.sFetch) && regFile.io.ready
   io.imem.req.bits.addr := pc
@@ -111,6 +121,7 @@ class Core extends Module {
   io.retire.memWidth := decReg.mem.accessWidth
   io.retire.memValue := memValueReg
   io.retire.memCache := decReg.mem.cache
+  io.retire.halted := haltedReg
 
   switch(state) {
     is(State.sFetch) {
@@ -137,13 +148,18 @@ class Core extends Module {
       state := State.sExecute
     }
     is(State.sExecute) {
+      memValidReg := false.B
+      wbValidReg := false.B
+      predWbValidReg := false.B
+      predWbDataReg := false.B
+      nextPcReg := bru.io.nextPc
+      haltedReg := bru.io.halted
       when(doLsu) {
         memValidReg := true.B
         memAddrReg := lsu.io.effAddr
         memValueReg := lsu.io.storeData
         state := State.sMemReq
       }.elsewhen((decReg.func === FuncType.Fpu) && !decReg.isCmp) {
-        memValidReg := false.B
         when(fpu.io.req.fire) {
           state := State.sFpWait
         }
@@ -151,7 +167,6 @@ class Core extends Module {
         val isAlu = decReg.func === FuncType.Alu
         val isFpuCmp = (decReg.func === FuncType.Fpu) && decReg.isCmp
         val cmpResult = Mux(isFpuCmp, fpu.io.cmpResult, alu.io.cmpResult)
-        memValidReg := false.B
         wbValidReg := isAlu && !decReg.isCmp && decReg.wbEn
         wbDataReg := Mux(isAlu, alu.io.result, 0.U)
         predWbValidReg :=
@@ -190,8 +205,11 @@ class Core extends Module {
       }
     }
     is(State.sRetire) {
-      pc := pc + IsaConstants.InstrBytes.U
-      state := State.sFetch
+      pc := nextPcReg
+      state := Mux(haltedReg, State.sHalted, State.sFetch)
+    }
+    is(State.sHalted) {
+      // Stay halted until reset; imem.req.valid remains false.
     }
   }
 }

@@ -55,6 +55,16 @@ pub enum SourceErrorKind {
     },
     /// The format cannot hold the value the text states for a field.
     Encoding(crate::Error),
+    /// The label name or branch target syntax is invalid.
+    InvalidLabel(String),
+    /// A label was defined more than once.
+    DuplicateLabel(String),
+    /// A branch references a label that was never defined.
+    UndefinedLabel(String),
+    /// A label at the end of the source has no following instruction.
+    DanglingLabel(String),
+    /// A label definition has non-comment text on the same line.
+    LabelNotStandalone(String),
 }
 
 impl fmt::Display for SourceErrorKind {
@@ -143,6 +153,41 @@ impl fmt::Display for SourceErrorKind {
             Self::Encoding(error) => {
                 write!(formatter, "the format cannot hold the text: {error}")
             }
+            Self::InvalidLabel(_)
+            | Self::DuplicateLabel(_)
+            | Self::UndefinedLabel(_)
+            | Self::DanglingLabel(_)
+            | Self::LabelNotStandalone(_) => self.fmt_label_error(formatter),
+        }
+    }
+}
+
+impl SourceErrorKind {
+    fn fmt_label_error(
+        &self,
+        formatter: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        match self {
+            Self::InvalidLabel(text) => {
+                write!(formatter, "{text:?} is not a valid label")
+            }
+            Self::DuplicateLabel(name) => {
+                write!(formatter, "label {name:?} is already defined")
+            }
+            Self::UndefinedLabel(name) => {
+                write!(formatter, "label {name:?} is not defined")
+            }
+            Self::DanglingLabel(name) => {
+                write!(formatter, "label {name:?} has no following instruction")
+            }
+            Self::LabelNotStandalone(text) => {
+                write!(
+                    formatter,
+                    "label definition must stand on its own line; unexpected \
+                     {text:?}"
+                )
+            }
+            _ => Ok(()),
         }
     }
 }

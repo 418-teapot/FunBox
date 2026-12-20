@@ -31,6 +31,7 @@ const SPACE: &str = "space";
 const WIDTH_FIELD: &str = "width";
 const CACHE: &str = "cache";
 const PRED: &str = "pred";
+const PRED_INV: &str = "pred_inv";
 const BASE: &str = "base";
 const EXT: &str = "ext";
 const OFFSET: &str = "offset";
@@ -54,6 +55,17 @@ pub enum Writeback {
     },
 }
 
+/// Control-flow transition produced by executing one instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlFlow {
+    /// Advance sequentially to `pc + 8`.
+    Next,
+    /// Branch by signed instruction-count offset (`pc + offset * 8`).
+    Branch(i32),
+    /// Halt execution at the current PC.
+    Halt,
+}
+
 /// Architectural effects produced by executing one instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Effect {
@@ -62,6 +74,8 @@ pub struct Effect {
     pub writeback: Option<Writeback>,
     /// The memory access performed, absent when no memory is accessed.
     pub memory: Option<MemoryAccess>,
+    /// Control-flow transition produced by the instruction.
+    pub control: ControlFlow,
 }
 
 /// Error returned when an instruction cannot be executed.
@@ -84,6 +98,15 @@ pub enum ExecuteError {
     },
     /// A memory operation failed.
     Memory(MemoryError),
+    /// Program counter arithmetic overflowed or underflowed 64-bit address space.
+    PcOverflow {
+        /// Current program counter.
+        pc: u64,
+        /// Signed byte offset applied to `pc`.
+        offset: i64,
+    },
+    /// Attempted to step after execution already halted via `exit`.
+    AlreadyHalted,
 }
 
 impl From<MemoryError> for ExecuteError {
@@ -114,6 +137,15 @@ impl fmt::Display for ExecuteError {
                 )
             }
             Self::Memory(error) => error.fmt(formatter),
+            Self::PcOverflow { pc, offset } => {
+                write!(
+                    formatter,
+                    "program counter overflow computing {pc:#018x} + ({offset})"
+                )
+            }
+            Self::AlreadyHalted => {
+                write!(formatter, "runner has already halted")
+            }
         }
     }
 }
@@ -157,6 +189,8 @@ pub fn execute(
         Operation::Load => execute_load(instruction, regs, memory),
         Operation::Store => execute_store(instruction, regs, memory),
         Operation::Cmp => execute_cmp(instruction, regs),
+        Operation::Br => execute_br(instruction, regs),
+        Operation::Exit => Ok(execute_exit()),
     }
 }
 
@@ -189,6 +223,7 @@ fn execute_add(
     Ok(Effect {
         writeback: write_gpr_effect(regs, rd, value),
         memory: None,
+        control: ControlFlow::Next,
     })
 }
 
@@ -218,6 +253,7 @@ fn execute_cmp(
     Ok(Effect {
         writeback: write_predicate_effect(regs, pd, result),
         memory: None,
+        control: ControlFlow::Next,
     })
 }
 
@@ -236,19 +272,30 @@ fn read_rhs(
     )
 }
 
+fn read_guard_predicate(
+    instruction: &Instruction,
+    regs: &Regs,
+) -> Result<bool, ExecuteError> {
+    let pred = instruction
+        .predicate_of(PRED)
+        .ok_or(ExecuteError::MissingField(PRED))?;
+    let pred_inv = instruction
+        .flag_of(PRED_INV)
+        .ok_or(ExecuteError::MissingField(PRED_INV))?;
+
+    Ok(regs.read_predicate(pred) ^ pred_inv)
+}
+
 fn execute_load(
     instruction: &Instruction,
     regs: &mut Regs,
     memory: &Memory,
 ) -> Result<Effect, ExecuteError> {
-    let pred = instruction
-        .predicate_of(PRED)
-        .ok_or(ExecuteError::MissingField(PRED))?;
-
-    if !regs.read_predicate(pred) {
+    if !read_guard_predicate(instruction, regs)? {
         return Ok(Effect {
             writeback: None,
             memory: None,
+            control: ControlFlow::Next,
         });
     }
 
@@ -289,6 +336,7 @@ fn execute_load(
             value: raw,
             cache,
         }),
+        control: ControlFlow::Next,
     })
 }
 
@@ -297,14 +345,11 @@ fn execute_store(
     regs: &Regs,
     memory: &mut Memory,
 ) -> Result<Effect, ExecuteError> {
-    let pred = instruction
-        .predicate_of(PRED)
-        .ok_or(ExecuteError::MissingField(PRED))?;
-
-    if !regs.read_predicate(pred) {
+    if !read_guard_predicate(instruction, regs)? {
         return Ok(Effect {
             writeback: None,
             memory: None,
+            control: ControlFlow::Next,
         });
     }
 
@@ -342,7 +387,36 @@ fn execute_store(
             value,
             cache,
         }),
+        control: ControlFlow::Next,
     })
+}
+
+fn execute_br(
+    instruction: &Instruction,
+    regs: &Regs,
+) -> Result<Effect, ExecuteError> {
+    let offset = instruction
+        .offset_of(OFFSET)
+        .ok_or(ExecuteError::MissingField(OFFSET))?;
+    let control = if read_guard_predicate(instruction, regs)? {
+        ControlFlow::Branch(offset)
+    } else {
+        ControlFlow::Next
+    };
+
+    Ok(Effect {
+        writeback: None,
+        memory: None,
+        control,
+    })
+}
+
+const fn execute_exit() -> Effect {
+    Effect {
+        writeback: None,
+        memory: None,
+        control: ControlFlow::Halt,
+    }
 }
 
 fn effective_address(

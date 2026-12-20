@@ -22,3 +22,4 @@ r2  = add r0, 0x80ff00aa : u64
 r5  = add r3, r4 : u64
 @p0 r5 = load.ca global[r1] : u64
 r31 = add r5, r0 : u64
+exit

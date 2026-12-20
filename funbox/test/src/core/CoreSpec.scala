@@ -21,7 +21,8 @@ class CoreSpec extends AnyFlatSpec {
       memAddr: Long = 0L,
       memWidth: Int = 0,
       memValue: BigInt = BigInt(0),
-      memCache: Int = 0
+      memCache: Int = 0,
+      halted: Boolean = false
   )
 
   private def widthBytes(w: Int): Int = 1 << w
@@ -33,7 +34,9 @@ class CoreSpec extends AnyFlatSpec {
       respDelay: Int = 0,
       dmemReadyDelay: Int = 0,
       dmemRespDelay: Int = 0,
-      initialMem: Map[Long, Byte] = Map.empty
+      initialMem: Map[Long, Byte] = Map.empty,
+      stopOnHalt: Boolean = false,
+      maxRetires: Int = Int.MaxValue
   ): (Seq[ExpectedRetire], scala.collection.mutable.Map[Long, Byte]) = {
     dut.io.imem.req.ready.poke(false.B)
     dut.io.imem.resp.valid.poke(false.B)
@@ -48,10 +51,15 @@ class CoreSpec extends AnyFlatSpec {
     val mem = scala.collection.mutable.Map.empty[Long, Byte] ++= initialMem
     val retired = scala.collection.mutable.ArrayBuffer.empty[ExpectedRetire]
     var cycles = 0
+    val retireLimit =
+      if (stopOnHalt) maxRetires else program.length
+    val cycleBudgetSteps =
+      if (stopOnHalt) retireLimit.min(200) else program.length
     val maxCycles =
-      program.length * (8 + reqReadyDelay + respDelay + dmemReadyDelay + dmemRespDelay) + 90
+      cycleBudgetSteps * (8 + reqReadyDelay + respDelay + dmemReadyDelay + dmemRespDelay) + 90
+    var halted = false
 
-    while (retired.length < program.length && cycles < maxCycles) {
+    while (!halted && retired.length < retireLimit && cycles < maxCycles) {
       val reqValid = dut.io.imem.req.valid.peek().litToBoolean
       val reqAddr = dut.io.imem.req.bits.addr.peek().litValue.toLong
       val wordIdx = (reqAddr / 8).toInt
@@ -129,6 +137,7 @@ class CoreSpec extends AnyFlatSpec {
           }
 
           if (dut.io.retire.valid.peek().litToBoolean) {
+            val isHalted = dut.io.retire.halted.peek().litToBoolean
             retired += ExpectedRetire(
               pc = dut.io.retire.pc.peek().litValue.toLong,
               word = dut.io.retire.word.peek().litValue,
@@ -144,8 +153,10 @@ class CoreSpec extends AnyFlatSpec {
               memAddr = dut.io.retire.memAddr.peek().litValue.toLong,
               memWidth = dut.io.retire.memWidth.peek().litValue.toInt,
               memValue = dut.io.retire.memValue.peek().litValue,
-              memCache = dut.io.retire.memCache.peek().litValue.toInt
+              memCache = dut.io.retire.memCache.peek().litValue.toInt,
+              halted = isHalted
             )
+            halted = isHalted
             retiredThisInst = true
           }
           dut.clock.step()
@@ -1207,6 +1218,173 @@ class CoreSpec extends AnyFlatSpec {
           actual(9).wbData == BigInt("3f800000", 16)
       )
       assert(!actual(10).memValid && !actual(10).wbValid)
+    }
+  }
+
+  it should "handle negated predicates (@!pN and @!pt) on load and store" in {
+    val program = Seq(
+      Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 0x100L),
+      Encoding.encodeAddi(OperandType.U64, rd = 2, rs1 = 0, imm = 0x42L),
+      Encoding.encodeCmpi(
+        OperandType.U64,
+        Condition.Oeq,
+        pd = 1,
+        rs1 = 2,
+        imm = 0x42L
+      ),
+      Encoding.encodeStore(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Wb,
+        pred = 0,
+        predInv = true,
+        base = 1,
+        rs = 2,
+        offset = 0
+      ),
+      Encoding.encodeLoad(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Ca,
+        pred = 1,
+        predInv = true,
+        rd = 3,
+        base = 1,
+        ext = Extension.Zero,
+        offset = 0
+      ),
+      Encoding.encodeLoad(
+        space = AddressSpace.Global,
+        width = AccessWidth.W64,
+        cache = CachePolicy.Ca,
+        pred = IsaConstants.PredTrue,
+        predInv = true,
+        rd = 3,
+        base = 1,
+        ext = Extension.Zero,
+        offset = 0
+      ),
+      Encoding.encodeExit()
+    )
+
+    simulate(new Core) { dut =>
+      val (actual, _) = runProgram(dut, program, stopOnHalt = true)
+      assert(actual.length == program.length)
+      assert(
+        actual(3).memValid && actual(3).memIsWrite && actual(
+          3
+        ).memAddr == 0x100L
+      )
+      assert(!actual(4).memValid && !actual(4).wbValid)
+      assert(!actual(5).memValid && !actual(5).wbValid)
+      assert(actual(6).halted && actual(6).pc == 48L)
+    }
+  }
+
+  it should "execute br loops, forward skips, @!pt NOPs, and exit into sHalted with 5-cycle timing" in {
+    val loopProgram = Seq(
+      Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 1L),
+      Encoding.encodeAddi(OperandType.U64, rd = 2, rs1 = 0, imm = 0L),
+      Encoding.encodeAdd(OperandType.U64, rd = 2, rs1 = 2, rs2 = 1),
+      Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 1, imm = 1L),
+      Encoding.encodeCmpi(
+        OperandType.U64,
+        Condition.Ole,
+        pd = 0,
+        rs1 = 1,
+        imm = 4L
+      ),
+      Encoding.encodeBr(pred = 0, predInv = false, offset = -3),
+      Encoding.encodeBr(
+        pred = IsaConstants.PredTrue,
+        predInv = true,
+        offset = -4
+      ),
+      Encoding.encodeBr(pred = 0, predInv = true, offset = 2),
+      Encoding.encodeAddi(OperandType.U64, rd = 2, rs1 = 0, imm = 0xdeadL),
+      Encoding.encodeExit()
+    )
+
+    simulate(new Core) { dut =>
+      val (actual, _) =
+        runProgram(dut, loopProgram, stopOnHalt = true, maxRetires = 64)
+      assert(actual.length == 21)
+      assert(!actual.dropRight(1).exists(_.halted))
+      val last = actual.last
+      assert(last.halted)
+      assert(last.pc == 72L)
+      assert(!last.wbValid && !last.predWbValid && !last.memValid)
+      val lastR2 = actual.reverse.find(r => r.wbValid && r.wbAddr == 2).get
+      assert(lastR2.wbData == 10)
+      assert(!actual.exists(_.pc == 64L))
+
+      for (_ <- 0 until 5) {
+        dut.io.retire.valid.expect(false.B)
+        dut.io.imem.req.valid.expect(false.B)
+        dut.io.imem.req.bits.addr.expect(72.U)
+        dut.clock.step()
+      }
+    }
+
+    val timingProg = Seq(
+      Encoding
+        .encodeBr(pred = IsaConstants.PredTrue, predInv = false, offset = 2),
+      Encoding.encodeAddi(OperandType.U64, rd = 1, rs1 = 0, imm = 99L),
+      Encoding.encodeExit()
+    )
+    simulate(new Core) { dut =>
+      dut.io.imem.req.ready.poke(true.B)
+      dut.io.imem.resp.valid.poke(false.B)
+      dut.io.imem.resp.bits.poke(0.U)
+      dut.io.dmem.req.ready.poke(true.B)
+      dut.io.dmem.resp.valid.poke(false.B)
+      dut.io.dmem.resp.bits.rdata.poke(0.U)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+
+      for (_ <- 0 until 63) {
+        dut.io.imem.req.valid.expect(false.B)
+        dut.clock.step()
+      }
+
+      dut.io.imem.req.valid.expect(true.B)
+      dut.io.imem.req.bits.addr.expect(0.U)
+      dut.clock.step()
+
+      dut.io.imem.resp.valid.poke(true.B)
+      dut.io.imem.resp.bits.poke(timingProg(0).U(64.W))
+      dut.clock.step()
+      dut.io.imem.resp.valid.poke(false.B)
+
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+
+      dut.io.retire.valid.expect(true.B)
+      dut.io.retire.pc.expect(0.U)
+      dut.io.retire.halted.expect(false.B)
+      dut.clock.step()
+
+      dut.io.imem.req.valid.expect(true.B)
+      dut.io.imem.req.bits.addr.expect(16.U)
+      dut.clock.step()
+
+      dut.io.imem.resp.valid.poke(true.B)
+      dut.io.imem.resp.bits.poke(timingProg(2).U(64.W))
+      dut.clock.step()
+      dut.io.imem.resp.valid.poke(false.B)
+
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.retire.valid.expect(false.B)
+      dut.clock.step()
+
+      dut.io.retire.valid.expect(true.B)
+      dut.io.retire.pc.expect(16.U)
+      dut.io.retire.halted.expect(true.B)
+      dut.clock.step()
     }
   }
 }

@@ -12,6 +12,7 @@
 # RUN: printf 'r3 = load global[r1] : u64\n' >> %t.store.asm
 # RUN: printf 'shared[r1+4096] = store r2 : u64\n' >> %t.store.asm
 # RUN: printf 'shared[r1+4104] = store r0 : u8\n' >> %t.store.asm
+# RUN: printf 'exit\n' >> %t.store.asm
 # RUN: %fun-as %t.store.asm -o %t.store.bin
 # RUN: %fun-iss %t.store.bin --mem global:0x1000=%t.global_a.bin --mem global:4100=%t.global_b.bin --mem shared:0X2000=%t.shared_init.bin --dump-mem global:0x1000:8=%t.dump_global.bin --dump-mem shared:8192:0X9=%t.dump_shared=1.bin --dump-mem global:0x9999:0=%t.dump_empty.bin -o %t.trace.jsonl > %t.stdout
 # RUN: %FileCheck %s < %t.trace.jsonl
@@ -31,5 +32,6 @@
 # CHECK-NEXT: {{^}}{"kind":"step","step":6,"offset":48,"pc":"0000000000000030",{{.*}}"asm":"r3 = load global[r1] : u64","writes":{"r3":"123456785678ff78"},"memory":[{"op":"read","space":"global","address":"0000000000001000","width":8,"value":"123456785678ff78","cache":"ca"}]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":7,"offset":56,"pc":"0000000000000038",{{.*}}"asm":"shared[r1+4096] = store r2 : u64","writes":{},"memory":[{"op":"write","space":"shared","address":"0000000000002000","width":8,"value":"0000000012345678","cache":"wb"}]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":8,"offset":64,"pc":"0000000000000040",{{.*}}"asm":"shared[r1+4104] = store r0 : u8","writes":{},"memory":[{"op":"write","space":"shared","address":"0000000000002008","width":1,"value":"00","cache":"wb"}]}{{$}}
+# CHECK-NEXT: {{^}}{"kind":"step","step":9,"offset":72,"pc":"0000000000000048",{{.*}}"asm":"exit","writes":{},"memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"final","pc":"0000000000000048","preds":[false,false,false,false,false,false,false,true],"regs":["0000000000000000","0000000000001000","0000000012345678","123456785678ff78"{{(,"0000000000000000"){60}\][}]$}}
 # CHECK-NOT: {{.}}

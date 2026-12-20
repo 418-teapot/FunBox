@@ -2,7 +2,8 @@ use std::collections::VecDeque;
 
 use super::{
     CMD_DMEM_RESP, CMD_IMEM_RESP, CMD_PING, CMD_POLL, CMD_RESET, Client,
-    DmemReqEvent, PollEvent, PredicateWriteback, RetireEvent, encode_request,
+    DmemReqEvent, GprWriteback, PollEvent, PredicateWriteback, RetireEvent,
+    encode_request,
 };
 use crate::transport::Transport;
 
@@ -114,9 +115,12 @@ fn poll_decodes_all_four_event_types_and_bitfields() {
         Ok(PollEvent::Retire(RetireEvent {
             pc: 0x10,
             word: 0xAAAA_BBBB_CCCC_DDDD,
-            wb_valid: true,
-            wb_addr: 42,
-            wb_data: 0x0102_0304_0506_0708,
+            wb: GprWriteback {
+                valid: true,
+                addr: 42,
+                data: 0x0102_0304_0506_0708,
+            },
+            halted: false,
             pred_wb: PredicateWriteback {
                 valid: false,
                 addr: 0,
@@ -178,9 +182,12 @@ fn poll_decodes_predicate_writeback_fields_in_mem_flags1() {
         Ok(PollEvent::Retire(RetireEvent {
             pc: 0x20,
             word: 0x1111_2222_3333_4444,
-            wb_valid: false,
-            wb_addr: 0,
-            wb_data: 0,
+            wb: GprWriteback {
+                valid: false,
+                addr: 0,
+                data: 0,
+            },
+            halted: false,
             pred_wb: PredicateWriteback {
                 valid: true,
                 addr: 5,
@@ -200,9 +207,12 @@ fn poll_decodes_predicate_writeback_fields_in_mem_flags1() {
         Ok(PollEvent::Retire(RetireEvent {
             pc: 0x28,
             word: 0x5555_6666_7777_8888,
-            wb_valid: false,
-            wb_addr: 0,
-            wb_data: 0,
+            wb: GprWriteback {
+                valid: false,
+                addr: 0,
+                data: 0,
+            },
+            halted: false,
             pred_wb: PredicateWriteback {
                 valid: true,
                 addr: 3,
@@ -215,6 +225,47 @@ fn poll_decodes_predicate_writeback_fields_in_mem_flags1() {
             mem_width_code: 0,
             mem_value: 0,
             mem_cache_code: 2,
+        }))
+    );
+}
+
+#[test]
+fn poll_decodes_halted_bit_6_in_wb_flags() {
+    let mut retire_halt = vec![0x5A, 0x90];
+    retire_halt.extend_from_slice(&0x30_u64.to_le_bytes());
+    retire_halt.extend_from_slice(&0x0400_0000_0000_0000_u64.to_le_bytes());
+    retire_halt.push(0x40); // wb_valid=0, halted=1, wb_addr=0
+    retire_halt.extend_from_slice(&0_u64.to_le_bytes());
+    retire_halt.push(0x00);
+    retire_halt.push(0x00);
+    retire_halt.extend_from_slice(&0_u64.to_le_bytes());
+    retire_halt.extend_from_slice(&0_u64.to_le_bytes());
+
+    let rx = frame_with_xor(&retire_halt);
+    let mut client = Client::new(MockTransport::with_rx(&rx));
+    assert_eq!(
+        client.poll(),
+        Ok(PollEvent::Retire(RetireEvent {
+            pc: 0x30,
+            word: 0x0400_0000_0000_0000,
+            wb: GprWriteback {
+                valid: false,
+                addr: 0,
+                data: 0,
+            },
+            halted: true,
+            pred_wb: PredicateWriteback {
+                valid: false,
+                addr: 0,
+                data: false,
+            },
+            mem_valid: false,
+            mem_is_write: false,
+            mem_space_code: 0,
+            mem_addr: 0,
+            mem_width_code: 0,
+            mem_value: 0,
+            mem_cache_code: 0,
         }))
     );
 }

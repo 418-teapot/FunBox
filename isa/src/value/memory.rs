@@ -102,7 +102,10 @@ impl AddressSpace {
         match operation {
             Operation::Load => true,
             Operation::Store => self.is_writable(),
-            Operation::Add | Operation::Cmp => false,
+            Operation::Add
+            | Operation::Cmp
+            | Operation::Br
+            | Operation::Exit => false,
         }
     }
 }
@@ -273,7 +276,10 @@ impl CachePolicy {
             Operation::Store => {
                 matches!(self, Self::Wb | Self::Cg | Self::Cs | Self::Wt)
             }
-            Operation::Add | Operation::Cmp => false,
+            Operation::Add
+            | Operation::Cmp
+            | Operation::Br
+            | Operation::Exit => false,
         }
     }
 
@@ -283,7 +289,10 @@ impl CachePolicy {
         match operation {
             Operation::Load => Some(Self::Ca),
             Operation::Store => Some(Self::Wb),
-            Operation::Add | Operation::Cmp => None,
+            Operation::Add
+            | Operation::Cmp
+            | Operation::Br
+            | Operation::Exit => None,
         }
     }
 }

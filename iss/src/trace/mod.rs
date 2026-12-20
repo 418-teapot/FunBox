@@ -63,7 +63,7 @@ pub enum TraceLine {
     Step {
         /// Zero-based step index.
         step: usize,
-        /// Byte offset of the instruction (`step * 8`).
+        /// Byte address of the executed instruction.
         offset: usize,
         /// 16-hex-digit zero-padded program counter.
         pc: String,

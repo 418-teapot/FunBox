@@ -2,7 +2,7 @@ use isa::test_utils::{cmp, cmp_imm};
 use isa::{Condition, PREDICATE_TRUE, Type};
 
 use super::TestResult;
-use crate::execute::{Effect, ExecuteError, Writeback, execute};
+use crate::execute::{ControlFlow, Effect, ExecuteError, Writeback, execute};
 use crate::memory::Memory;
 use crate::regs::Regs;
 
@@ -94,6 +94,7 @@ fn assert_float_relation(
                     value: expected,
                 }),
                 memory: None,
+                control: ControlFlow::Next,
             },
             "{kind:?} {cond:?} ({lhs:#x}, {rhs:#x}) RR effect"
         );
@@ -113,6 +114,7 @@ fn assert_float_relation(
                         value: expected,
                     }),
                     memory: None,
+                    control: ControlFlow::Next,
                 },
                 "{kind:?} {cond:?} ({lhs:#x}, {imm:#x}) RI effect"
             );
@@ -183,6 +185,7 @@ fn integer_cmp_covers_all_eight_types_truncation_and_immediate_extension()
                         value: expected,
                     }),
                     memory: None,
+                    control: ControlFlow::Next,
                 },
                 "{kind:?} {cond:?} ({lhs:#x}, {rhs:#x})"
             );
@@ -251,6 +254,7 @@ fn writing_pt_discards_writeback_and_keeps_pt_true() -> TestResult {
         Effect {
             writeback: None,
             memory: None,
+            control: ControlFlow::Next,
         }
     );
     assert_eq!(regs, reference);

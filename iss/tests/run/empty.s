@@ -1,13 +1,5 @@
+# RUN: rm -f %t.empty.jsonl
 # RUN: printf '' > %t.empty.bin
-# RUN: %fun-iss %t.empty.bin -o %t.empty.jsonl > %t.stdout
-# RUN: %FileCheck %s < %t.empty.jsonl
-# RUN: %not test -s %t.stdout
-
-# CHECK-NOT: {{.}}
-# CHECK: {{^}}{"kind":"final",
-# CHECK-SAME: "pc":"0000000000000000",
-# CHECK-SAME: "preds":[false,false,false,false,false,false,false,true],
-# CHECK-SAME: "regs":["0000000000000000"
-# The remaining 63 registers are zero.
-# CHECK-SAME: {{(,"0000000000000000"){63}\][}]$}}
-# CHECK-NOT: {{.}}
+# RUN: %not %fun-iss %t.empty.bin -o %t.empty.jsonl 2>&1 | %FileCheck %s
+# CHECK: empty.bin: step 0: program counter 0x0000000000000000 out of bounds (program size 0 bytes, missing `exit`?)
+# RUN: test ! -e %t.empty.jsonl

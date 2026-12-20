@@ -8,3 +8,4 @@
 r1 = add r0, 0x400 : u64
 r2 = add r0, 0x80ff00aa : u64
 @pt global[r1] = store.wt r2 : u32
+exit

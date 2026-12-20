@@ -173,6 +173,7 @@ fn make_load_const_u64(rd: usize, offset: i32) -> Result<Instruction, String> {
         width: AccessWidth::W64,
         cache: CachePolicy::Ca,
         pred: PREDICATE_TRUE,
+        pred_inv: false,
         rd,
         base: 0,
         ext: Extension::Zero,
@@ -279,6 +280,7 @@ fn run_boundary_matrix_for_format(
         11,
         values[10],
     )?);
+    prog.push(isa::test_utils::exit().map_err(|e| e.to_string())?);
 
     let diff = diff_program(&prog, mem, &SimConfig::default())?;
     assert_eq!(diff.regs[0], 0);
@@ -411,6 +413,8 @@ fn deterministic_prng_vectors_match_iss() -> Result<(), String> {
             }
         }
     }
+
+    prog.push(isa::test_utils::exit().map_err(|e| e.to_string())?);
 
     mem.load(AddressSpace::Const, 0, &bytes)
         .map_err(|e| e.to_string())?;

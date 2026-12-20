@@ -1,12 +1,5 @@
+# RUN: rm -f %t.empty.jsonl
 # RUN: printf '' > %t.empty.bin
-# RUN: %fun-emu run %t.empty.bin -o %t.empty.jsonl
-# RUN: %FileCheck %s < %t.empty.jsonl
-
-# CHECK-NOT: {{.}}
-# CHECK: {{^}}{"kind":"final",
-# CHECK-SAME: "pc":"0000000000000000",
-# CHECK-SAME: "preds":[false,false,false,false,false,false,false,true],
-# CHECK-SAME: "regs":["0000000000000000"
-# The remaining 63 registers are zero.
-# CHECK-SAME: {{(,"0000000000000000"){63}\][}]$}}
-# CHECK-NOT: {{.}}
+# RUN: %not %fun-emu run %t.empty.bin -o %t.empty.jsonl 2>&1 | %FileCheck %s
+# CHECK: fun-emu: cycle 0: imem fetch address 0x0000000000000000 out of bounds (program size 0 bytes, missing `exit`?)
+# RUN: test ! -e %t.empty.jsonl

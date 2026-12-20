@@ -60,6 +60,16 @@ fn documented_stores_round_trip() -> TestResult {
             "@p6 shared[r8+8388607] = store.cs r7 : u16",
             0x0225_6008_1c7f_ffff,
         ),
+        (
+            "@!p6 global[r2+4] = store r1 : u32",
+            "@!p6 global[r2+4] = store r1 : u32",
+            0x021a_e002_0600_0004,
+        ),
+        (
+            "@!pt global[r2+4] = store r1 : u32",
+            "@!pt global[r2+4] = store r1 : u32",
+            0x021a_f002_0600_0004,
+        ),
     ];
 
     for (written, canonical, word) in cases {

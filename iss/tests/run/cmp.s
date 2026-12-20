@@ -10,6 +10,7 @@
 # RUN: printf '@p1 global[r1+4] = store r0 : u32\n' >> %t.cmp.asm
 # RUN: printf '@p0 r4 = load global[r1] : u32\n' >> %t.cmp.asm
 # RUN: printf '@p1 r5 = load global[r1+4] : u32\n' >> %t.cmp.asm
+# RUN: printf 'exit\n' >> %t.cmp.asm
 # RUN: %fun-as %t.cmp.asm -o %t.cmp.bin
 # RUN: %fun-iss %t.cmp.bin --mem global:0x1000=%t.global.bin -o %t.trace.jsonl > %t.stdout
 # RUN: %FileCheck %s < %t.trace.jsonl
@@ -27,5 +28,6 @@
 # CHECK-NEXT: {{^}}{"kind":"step","step":8,"offset":64,"pc":"0000000000000040",{{.*}}"asm":"@p1 global[r1+4] = store r0 : u32","writes":{},"memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":9,"offset":72,"pc":"0000000000000048",{{.*}}"asm":"@p0 r4 = load global[r1] : u32","writes":{"r4":"0000000000000005"},"memory":[{"op":"read","space":"global","address":"0000000000001000","width":4,"value":"00000005","cache":"ca"}]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"step","step":10,"offset":80,"pc":"0000000000000050",{{.*}}"asm":"@p1 r5 = load global[r1+4] : u32","writes":{},"memory":[]}{{$}}
+# CHECK-NEXT: {{^}}{"kind":"step","step":11,"offset":88,"pc":"0000000000000058",{{.*}}"asm":"exit","writes":{},"memory":[]}{{$}}
 # CHECK-NEXT: {{^}}{"kind":"final","pc":"0000000000000058","preds":[true,false,true,false,false,false,false,true],"regs":["0000000000000000","0000000000001000","0000000000000005","000000007fc00000","0000000000000005","0000000000000000"{{(,"0000000000000000"){58}\][}]$}}
 # CHECK-NOT: {{.}}

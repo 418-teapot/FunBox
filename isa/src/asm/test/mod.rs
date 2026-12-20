@@ -1,4 +1,5 @@
 mod cmp;
+mod control;
 mod load;
 mod store;
 mod template;

@@ -81,6 +81,16 @@ fn documented_loads_round_trip() -> TestResult {
             "@p6 r9 = load.cs const[r10-8388608] : u8",
             0x01c1_624a_0080_0000,
         ),
+        (
+            "@!p0 r1 = load global[r2+4] : s32",
+            "@!p0 r1 = load global[r2+4] : s32",
+            0x0198_0042_0300_0004,
+        ),
+        (
+            "@!pt r1 = load global[r2+4] : s32",
+            "@!pt r1 = load global[r2+4] : s32",
+            0x0198_7042_0300_0004,
+        ),
     ];
 
     for (written, canonical, word) in cases {
@@ -262,6 +272,43 @@ fn invalid_load_modifiers_report_column() -> TestResult {
             "r1 = add r2, 0x0 : i32",
             20,
             Kind::UnknownType("i32".to_owned()),
+        ),
+    ];
+
+    for (source, column, kind) in cases {
+        assert_error(source, 1, column, &kind)?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn invalid_negated_predicates_report_column() -> TestResult {
+    let cases = [
+        (
+            "@!p7 r1 = load generic[r2] : u8",
+            3,
+            Kind::RegisterOutOfRange("p7".to_owned()),
+        ),
+        (
+            "@!pd r1 = load generic[r2] : u8",
+            3,
+            Kind::InvalidRegister("pd".to_owned()),
+        ),
+        (
+            "@! p0 r1 = load generic[r2] : u8",
+            3,
+            Kind::InvalidRegister(String::new()),
+        ),
+        (
+            "@ !p0 r1 = load generic[r2] : u8",
+            2,
+            Kind::InvalidRegister(String::new()),
+        ),
+        (
+            "@!p0 r1 = add r2, r3 : u64",
+            1,
+            Kind::UnexpectedPredicate("add".to_owned()),
         ),
     ];
 
