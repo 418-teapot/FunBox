@@ -201,6 +201,248 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.area.combinational_cells, 2)
         self.assertIsNone(snapshot.area.equivalent_gates)
 
+    def test_multi_path_group_picks_worst_slack_without_mixing_fields(self):
+        report = """\
+=== CORNER: ss_v1p08_125c ===
+=== CLOCK_MIN_PERIOD_REG2REG ===
+clock period_min = 4.95 fmax = 201.90
+=== CLOCK_MIN_PERIOD_ALL ===
+clock period_min = 4.95 fmax = 201.90
+=== SETUP_SUMMARY ===
+wns max 0.0000
+tns max 0.0000
+worst slack max 0.0470
+=== HOLD_SUMMARY ===
+wns min 0.0000
+tns min 0.0000
+worst slack min 0.2600
+=== CRITICAL_PATH_MAX ===
+Startpoint: regFile.mem_ext.gen_entry[51].u_cg_lat
+            (negative level-sensitive latch clocked by clock)
+Endpoint: regFile.mem_ext.gen_entry[51].gen_grp[2].u_cg_and
+          (rising clock gating-check end-point clocked by clock)
+Path Group: gated clock
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+---------------------------------------------------------------------
+     4    0.0657    0.6602    0.6557    3.8162 ^ u_cg_lat/Q (LATNQX1_9TSVT)
+                                        3.8255   data arrival time
+                                        5.4479   data required time
+                                        1.6224   slack (MET)
+
+
+Startpoint: _27096_ (rising edge-triggered flip-flop clocked by clock)
+Endpoint: _26814_ (rising edge-triggered flip-flop clocked by clock)
+Path Group: clock
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+---------------------------------------------------------------------
+     5    0.0280    0.3845    0.4860    1.1520 v _27096_/Q (EDFFQX0P5_9TSVT)
+    10    0.0279    0.3480    0.4212    1.5747 ^ _19743_/Y (CLKNAND2X1_9TSVT)
+                                        4.9000   data arrival time
+                                        4.9470   data required time
+                                        0.0470   slack (MET)
+=== DRV_VIOLATIONS ===
+=== CLOCK_SKEW ===
+Clock clock
+ 0.7580 source latency u_dff/CK ^
+-0.6668 target latency _26819_/CK ^
+ 0.0000 CRPR
+--------------
+ 0.0912 setup skew
+
+Clock clock
+ 0.6640 source latency _27113_/CK ^
+-0.7582 target latency u_dff/CK ^
+ 0.0000 CRPR
+--------------
+-0.0942 hold skew
+=== POWER_SUMMARY ===
+Group                  Internal  Switching    Leakage      Total
+                          Power      Power      Power      Power (Watts)
+----------------------------------------------------------------
+Sequential           1.2960e-03 3.0978e-04 8.3096e-06 1.6141e-03  24.2%
+Combinational        5.9175e-04 1.8904e-03 8.7617e-06 2.4909e-03  37.3%
+Clock                1.3757e-03 1.1911e-03 7.6917e-06 2.5745e-03  38.5%
+----------------------------------------------------------------
+Total                3.2635e-03 3.3912e-03 2.4762e-05 6.6795e-03 100.0%
+"""
+        snapshot = build_snapshot(
+            SAMPLE_STAT,
+            [("ss_v1p08_125c", report)],
+            signoff_corner="ss_v1p08_125c",
+        )
+        corner = snapshot.corners[0]
+        self.assertIsNotNone(corner.critical_path)
+        self.assertEqual(corner.critical_path.path_group, "clock")
+        self.assertIn("_27096_", corner.critical_path.startpoint)
+        self.assertAlmostEqual(corner.critical_path.arrival_ns, 4.9)
+        self.assertAlmostEqual(corner.critical_path.required_ns, 4.947)
+        self.assertAlmostEqual(corner.critical_path.slack_ns, 0.047)
+        self.assertEqual(corner.critical_path.stage_count, 2)
+        self.assertEqual(corner.critical_path.max_fanout, 10)
+
+        self.assertIsNotNone(corner.clock_gating_path)
+        self.assertEqual(corner.clock_gating_path.path_group, "gated clock")
+        self.assertAlmostEqual(corner.clock_gating_path.slack_ns, 1.6224)
+
+        self.assertIsNotNone(corner.drv)
+        self.assertEqual(corner.drv.total, 0)
+        self.assertEqual(snapshot.drv_status, "PASS")
+
+        self.assertIsNotNone(corner.clock_skew)
+        self.assertAlmostEqual(corner.clock_skew.setup_skew_ns, 0.0912)
+        self.assertAlmostEqual(corner.clock_skew.hold_skew_ns, -0.0942)
+        self.assertAlmostEqual(corner.clock_skew.worst_abs_ns, 0.0942)
+
+        self.assertIsNotNone(corner.power)
+        self.assertAlmostEqual(corner.power.total_w, 6.6795e-3)
+        self.assertAlmostEqual(corner.power.leakage_w, 2.4762e-5)
+
+        output = render(snapshot, width=80)
+        for expected in (
+            "DRV status",
+            "PASS (0)",
+            "Power Summary (estimated)",
+            "6.68",
+            "24.76",
+            "38.5",
+            "75.0%",
+            "25.0%",
+            "Path group",
+            "Clock-gating",
+            "+1.622 ns (gated clock)",
+            "Clock skew",
+            "setup +0.091 ns, hold -0.094 ns",
+            "Hold TNS",
+        ):
+            self.assertIn(expected, output)
+
+    def test_drv_violations_fail_hard_gate(self):
+        report = (
+            SAMPLE_SS_MET
+            + """\
+=== DRV_VIOLATIONS ===
+max slew
+
+Pin                                      Limit      Slew     Slack
+------------------------------------------------------------------
+_5000_/Y                              5.00e-01  5.20e-01 -2.00e-02 (VIOLATED)
+
+max capacitance
+
+Pin                                      Limit       Cap     Slack
+------------------------------------------------------------------
+_19222_/Y                               0.0721    0.0737   -0.0016 (VIOLATED)
+_13506_/Y                               0.0198    0.0213   -0.0015 (VIOLATED)
+
+max fanout
+
+Pin                                      Limit    Fanout     Slack
+------------------------------------------------------------------
+_17586_/Y                                   16        17           (VIOLATED)
+_9999_/Y                                    16        18        -2 (VIOLATED)
+unusual_format_pin  extra  col  (VIOLATED)
+"""
+        )
+        snapshot = build_snapshot(
+            SAMPLE_STAT,
+            [("ss_v1p08_125c", report)],
+            signoff_corner="ss_v1p08_125c",
+        )
+        self.assertEqual(snapshot.timing_status, "PASS")
+        self.assertEqual(snapshot.drv_status, "FAIL")
+        self.assertEqual(snapshot.drv_violation_count, 6)
+        self.assertEqual(snapshot.corners[0].result, "FAIL")
+        drv = snapshot.corners[0].drv
+        self.assertIsNotNone(drv)
+        self.assertEqual(drv.max_slew, 1)
+        self.assertEqual(drv.max_capacitance, 2)
+        self.assertEqual(drv.max_fanout, 3)
+
+        output = render(snapshot, width=120)
+        self.assertIn("DRV Violations (6)", output)
+        self.assertIn("max_slew=1, max_cap=2, max_fanout=3", output)
+        self.assertIn("max_slew _5000_/Y: 0.5200 > 0.5000 (-0.0200)", output)
+        self.assertIn("max_fanout _9999_/Y: 18 > 16 (-2)", output)
+        self.assertIn("max_fanout _17586_/Y: 17 > 16 (-1)", output)
+        self.assertIn("… and 1 more", output)
+
+    def test_openroad_diagnostics_and_multi_clock_skew(self):
+        report = (
+            "[WARNING ORD-2001] LEF macro BENCX0P5_9TSVT pin MET1 missing.\n"
+            "[WARNING STA-1212] Clock latency exceeds period.\n"
+            "[ERROR STA-2141] Failed to link cell.\n"
+            + SAMPLE_SS_MET
+            + "=== CLOCK_SKEW ===\n"
+            + " 0.0912 setup skew\n"
+            + " 0.0300 setup skew\n"
+            + "-0.0200 hold skew\n"
+            + "-0.0942 hold skew\n"
+        )
+        snapshot = build_snapshot(
+            SAMPLE_STAT,
+            [("ss_v1p08_125c", report)],
+            signoff_corner="ss_v1p08_125c",
+        )
+        self.assertEqual(snapshot.sta_status, "FAILED")
+        self.assertEqual(snapshot.error_count, 1)
+        self.assertIn(
+            "STA-2141: Failed to link cell.", snapshot.corners[0].errors
+        )
+        # 1 Warning from SAMPLE_SS_MET + 1 STA-1212; ORD-2001 is filtered.
+        self.assertEqual(snapshot.warning_count, 2)
+        self.assertIn(
+            "STA-1212: Clock latency exceeds period.",
+            snapshot.corners[0].warnings,
+        )
+        skew = snapshot.corners[0].clock_skew
+        self.assertIsNotNone(skew)
+        self.assertAlmostEqual(skew.setup_skew_ns, 0.0912)
+        self.assertAlmostEqual(skew.hold_skew_ns, -0.0942)
+
+    def test_pnr_log_and_drc_parsing(self):
+        pnr_log = """\
+[INFO IFP-0102] Core area: 139501.440 um^2
+=== PNR_AREA ===
+Design area 81579 um^2 58% utilization.
+Units:                1000
+Die area:                 ( 0 0 ) ( 394408 394408 )
+Total wire length = 689563 um.
+Total number of vias = 176253.
+Total wire length = 683716 um.
+Total number of vias = 184660.
+"""
+        snapshot = build_snapshot(
+            SAMPLE_STAT,
+            [("ss_v1p08_125c", SAMPLE_SS_MET)],
+            signoff_corner="ss_v1p08_125c",
+            pnr_log_text=pnr_log,
+            drc_text="",
+        )
+        self.assertIsNotNone(snapshot.physical)
+        self.assertAlmostEqual(snapshot.physical.die_width_um, 394.408)
+        self.assertAlmostEqual(snapshot.physical.core_area_um2, 139501.44)
+        self.assertAlmostEqual(snapshot.physical.design_area_um2, 81579.0)
+        self.assertAlmostEqual(snapshot.physical.utilization_pct, 58.0)
+        self.assertAlmostEqual(snapshot.physical.wirelength_um, 683716.0)
+        self.assertEqual(snapshot.physical.via_count, 184660)
+        self.assertEqual(snapshot.physical.drc_violations, 0)
+        self.assertEqual(snapshot.drc_status, "PASS")
+
+        output = render(snapshot, width=120)
+        for expected in (
+            "Physical Layout Summary",
+            "394.41 x 394.41 μm",
+            "58.0% utilization",
+            "683,716 μm",
+            "184,660 vias",
+            "DRC violations",
+        ):
+            self.assertIn(expected, output)
+
 
 class RenderingAndCliTests(unittest.TestCase):
     def run_cli(self, *args: str) -> tuple[int, str, str]:
@@ -332,6 +574,47 @@ class RenderingAndCliTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("Unmapped memories", stdout)
             self.assertIn("1 unmapped memory(ies)", stderr)
+
+    def test_cli_gates_drv_and_drc_violations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stat = root / "stat.json"
+            ss = root / "ss.rpt"
+            pnr_log = root / "pnr.log"
+            drc = root / "pnr_drc.rpt"
+            stat.write_text(json.dumps(SAMPLE_STAT), encoding="utf-8")
+            ss.write_text(
+                SAMPLE_SS_MET
+                + "=== DRV_VIOLATIONS ===\n"
+                + "max capacitance\n"
+                + "_1_/Y 0.02 0.03 -0.01 (VIOLATED)\n",
+                encoding="utf-8",
+            )
+            pnr_log.write_text(
+                "Design area 81579 um^2 58% utilization.\n",
+                encoding="utf-8",
+            )
+            drc.write_text(
+                "  violation type: Metal Spacing\n  violation type: Short\n",
+                encoding="utf-8",
+            )
+
+            code, stdout, stderr = self.run_cli(
+                "--stat",
+                str(stat),
+                "--sta",
+                f"ss_v1p08_125c={ss}",
+                "--pnr-log",
+                str(pnr_log),
+                "--drc",
+                str(drc),
+                "--signoff-corner",
+                "ss_v1p08_125c",
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("Physical Layout Summary", stdout)
+            self.assertIn("1 DRV violation(s)", stderr)
+            self.assertIn("2 DRC violation(s)", stderr)
 
 
 if __name__ == "__main__":

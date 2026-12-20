@@ -18,7 +18,9 @@ PNR_REPORTS := $(foreach c,$(STA_CORNERS),$(ASIC_OUT_DIR)/pnr_sta_$(c).rpt)
 
 STA_CLOCK_PERIOD_NS = $(shell awk "BEGIN { printf \"%.4f\", 1000000000.0 / $(ASIC_CLOCK_HZ) }")
 
-STA_YOSYS_SCRIPT = read_verilog -sv -DSYNTHESIS $(dir $(ASIC_RTL))*.sv; \
+STA_YOSYS_SCRIPT = $(if $(ASIC_RTL_OVERRIDES),read_liberty -lib "$(STA_SIGNOFF_LIB)";) \
+	read_verilog -sv -DSYNTHESIS $(dir $(ASIC_RTL))*.sv; \
+	$(if $(ASIC_RTL_OVERRIDES),read_verilog -sv -DSYNTHESIS -overwrite $(ASIC_RTL_OVERRIDES);) \
 	hierarchy -check -top $(ASIC_TOP); \
 	$(if $(ASIC_BLACKBOX),blackbox $(ASIC_BLACKBOX);) \
 	proc; flatten; opt_expr; opt_clean; check -assert; \
@@ -63,10 +65,6 @@ asic-sta: $(STA_REPORTS) $(ASIC_OUT_DIR)/stat.json
 		$(foreach c,$(STA_CORNERS),--sta '$(c)=$(ASIC_OUT_DIR)/sta_$(c).rpt')
 
 asic-pnr: $(PNR_OUTPUTS) $(PNR_REPORTS)
-	@test ! -s $(ASIC_OUT_DIR)/pnr_drc.rpt || { \
-		echo "error: detailed route DRC violations in $(ASIC_OUT_DIR)/pnr_drc.rpt" >&2; \
-		exit 1; \
-	}
 	$(ASIC_PYTHON) scripts/sta_report.py \
 		--title 'ASIC Post-Route PnR & STA' \
 		--pdk '$(PDK)' \
@@ -77,6 +75,8 @@ asic-pnr: $(PNR_OUTPUTS) $(PNR_REPORTS)
 		--signoff-corner '$(STA_SIGNOFF)' \
 		$(foreach m,$(ASIC_BLACKBOX),--blackbox '$(m)') \
 		--stat $(ASIC_OUT_DIR)/pnr_stat.json \
+		--pnr-log $(ASIC_OUT_DIR)/pnr.log \
+		--drc $(ASIC_OUT_DIR)/pnr_drc.rpt \
 		$(foreach c,$(STA_CORNERS),--sta '$(c)=$(ASIC_OUT_DIR)/pnr_sta_$(c).rpt')
 
 $(STA_SIGNOFF_LIB):
@@ -86,7 +86,7 @@ $(filter-out $(STA_SIGNOFF_LIB),$(STA_LIBS)) $(STA_TECH_LEF) $(STA_CELL_LEF): $(
 	@test -f $@ || bash $(ASIC_PDK_DIR)/fetch.sh '$(PDK_ROOT)'
 
 out/asic/%/synth.v out/asic/%/synth.log: \
-	$(ASIC_RTL) $(STA_SIGNOFF_LIB) \
+	$(ASIC_RTL) $(ASIC_RTL_OVERRIDES) $(STA_SIGNOFF_LIB) \
 	$(ASIC_PDK_DIR)/pdk.mk scripts/asic/abc.script
 	mkdir -p $(@D)
 	printf 'set_driving_cell %s\nset_load %s\n' \
@@ -124,6 +124,7 @@ $(ASIC_OUT_DIR)/sta_%.rpt: $(ASIC_OUT_DIR)/repaired.v $(STA_LIBS) \
 	$(ASIC_PDK_DIR)/constraints.sdc $(ASIC_PDK_DIR)/pdk.mk \
 	scripts/asic/sta.tcl
 	if ! STA_NETLIST='$<' \
+		STA_ODB='' \
 		STA_SPEF='' \
 		STA_PROPAGATED_CLOCK='' \
 		STA_TOP='$(ASIC_TOP)' \
@@ -131,6 +132,7 @@ $(ASIC_OUT_DIR)/sta_%.rpt: $(ASIC_OUT_DIR)/repaired.v $(STA_LIBS) \
 		STA_LIB='$(call STA_LIB,$*)' \
 		STA_SDC='$(ASIC_PDK_DIR)/constraints.sdc' \
 		STA_CLOCK_PERIOD_NS='$(STA_CLOCK_PERIOD_NS)' \
+		STA_MAX_FANOUT='$(STA_MAX_FANOUT)' \
 		sta -no_init -exit scripts/asic/sta.tcl > $@.tmp 2>&1; then \
 		cat $@.tmp >&2; \
 		rm -f $@.tmp; \
@@ -198,10 +200,11 @@ out/asic/%/pnr.v out/asic/%/pnr.def out/asic/%/pnr.odb out/asic/%/pnr.spef \
 	mv $(ASIC_OUT_DIR)/pnr_drc.rpt.tmp $(ASIC_OUT_DIR)/pnr_drc.rpt
 	mv $(ASIC_OUT_DIR)/pnr_stat.json.tmp $(ASIC_OUT_DIR)/pnr_stat.json
 
-$(ASIC_OUT_DIR)/pnr_sta_%.rpt: $(ASIC_OUT_DIR)/pnr.v $(ASIC_OUT_DIR)/pnr.spef \
+$(ASIC_OUT_DIR)/pnr_sta_%.rpt: $(ASIC_OUT_DIR)/pnr.odb $(ASIC_OUT_DIR)/pnr.spef \
 	$(STA_LIBS) $(ASIC_PDK_DIR)/constraints.sdc $(ASIC_PDK_DIR)/pdk.mk \
 	scripts/asic/sta.tcl
-	if ! STA_NETLIST='$(ASIC_OUT_DIR)/pnr.v' \
+	if ! STA_NETLIST='' \
+		STA_ODB='$(ASIC_OUT_DIR)/pnr.odb' \
 		STA_SPEF='$(ASIC_OUT_DIR)/pnr.spef' \
 		STA_PROPAGATED_CLOCK='1' \
 		STA_TOP='$(ASIC_TOP)' \
@@ -209,7 +212,8 @@ $(ASIC_OUT_DIR)/pnr_sta_%.rpt: $(ASIC_OUT_DIR)/pnr.v $(ASIC_OUT_DIR)/pnr.spef \
 		STA_LIB='$(call STA_LIB,$*)' \
 		STA_SDC='$(ASIC_PDK_DIR)/constraints.sdc' \
 		STA_CLOCK_PERIOD_NS='$(STA_CLOCK_PERIOD_NS)' \
-		sta -no_init -exit scripts/asic/sta.tcl > $@.tmp 2>&1; then \
+		STA_MAX_FANOUT='$(STA_MAX_FANOUT)' \
+		openroad -no_init -exit scripts/asic/sta.tcl > $@.tmp 2>&1; then \
 		cat $@.tmp >&2; \
 		rm -f $@.tmp; \
 		exit 1; \

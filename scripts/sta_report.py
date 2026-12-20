@@ -30,6 +30,7 @@ METRIC_RE = re.compile(
 )
 STARTPOINT_RE = re.compile(r"^\s*Startpoint:\s*(.+?)\s*$")
 ENDPOINT_RE = re.compile(r"^\s*Endpoint:\s*(.+?)\s*$")
+PATH_GROUP_RE = re.compile(r"^\s*Path Group:\s*(.+?)\s*$")
 ARRIVAL_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s+data arrival time\s*$")
 REQUIRED_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s+data required time\s*$")
 SLACK_RE = re.compile(
@@ -39,8 +40,52 @@ STAGE_LINE_RE = re.compile(
     r"^\s*(\d+)\s+[+-]?\d+(?:\.\d+)?\s+[+-]?\d+(?:\.\d+)?\s+"
     r"[+-]?\d+(?:\.\d+)?\s+[+-]?\d+(?:\.\d+)?\s+[\^v]\s+\S+\s+\(([^)]+)\)\s*$"
 )
+DRV_HEADER_RE = re.compile(
+    r"^\s*max\s+(slew|transition|capacitance|fanout)\s*$", re.IGNORECASE
+)
+DRV_VIOLATOR_RE = re.compile(
+    r"^\s*(\S+)\s+([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+"
+    r"([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)"
+    r"(?:\s+([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?))?\s+\(VIOLATED\)\s*$",
+    re.IGNORECASE,
+)
+DRV_FALLBACK_RE = re.compile(r"\(VIOLATED\)", re.IGNORECASE)
+DRV_CHECK_ORDER = {"max_slew": 0, "max_capacitance": 1, "max_fanout": 2}
+CLOCK_SKEW_RE = re.compile(
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s+(setup|hold)\s+skew\s*$"
+)
+POWER_ROW_RE = re.compile(
+    r"^\s*(Sequential|Combinational|Clock|Total)\s+"
+    r"([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+"
+    r"([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+"
+    r"([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+"
+    r"([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)"
+    r"(?:\s+\d+(?:\.\d+)?%)?\s*$",
+    re.IGNORECASE,
+)
+PNR_UNITS_RE = re.compile(r"^\s*Units:\s*(\d+)\s*$")
+PNR_DIE_AREA_RE = re.compile(
+    r"^\s*Die area:\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)\s*"
+    r"\(\s*(-?\d+)\s+(-?\d+)\s*\)\s*$"
+)
+PNR_CORE_AREA_RE = re.compile(r"Core area:\s*([0-9]+(?:\.[0-9]+)?)\s*um\^2")
+PNR_DESIGN_AREA_RE = re.compile(
+    r"^\s*Design area\s+([0-9]+(?:\.[0-9]+)?)\s*um\^2\s+"
+    r"([0-9]+(?:\.[0-9]+)?)%\s+utilization\.\s*$"
+)
+PNR_WIRELENGTH_RE = re.compile(
+    r"^\s*Total wire length\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*um\.\s*$"
+)
+PNR_VIAS_RE = re.compile(r"^\s*Total number of vias\s*=\s*(\d+)\.\s*$")
+DRC_VIOLATION_RE = re.compile(r"^\s*violation type:", re.IGNORECASE)
 WARNING_RE = re.compile(r"^\s*Warning(?:\s+\d+)?:\s*(.+?)\s*$")
 ERROR_RE = re.compile(r"^\s*Error(?:\s+\d+)?:\s*(.+?)\s*$")
+OPENROAD_WARNING_RE = re.compile(
+    r"^\s*\[WARNING(?:\s+([^\]]+))?\]\s*(.+?)\s*$"
+)
+OPENROAD_ERROR_RE = re.compile(r"^\s*\[ERROR(?:\s+([^\]]+))?\]\s*(.+?)\s*$")
+# Benign PDK LEF/Liberty metadata mismatch on unused BENCX* cells in OpenROAD.
+IGNORED_OPENROAD_WARNINGS = frozenset({"ORD-2001"})
 
 
 @dataclass(frozen=True)
@@ -81,6 +126,72 @@ class PathSummary:
     slack_ns: float | None
     stage_count: int
     max_fanout: int | None
+    path_group: str | None = None
+
+
+@dataclass(frozen=True)
+class DrvViolation:
+    check: str
+    pin: str
+    limit: float | None = None
+    actual: float | None = None
+    slack: float | None = None
+
+
+@dataclass(frozen=True)
+class DrvSummary:
+    max_slew: int = 0
+    max_capacitance: int = 0
+    max_fanout: int = 0
+    violators: tuple[DrvViolation, ...] = ()
+
+    @property
+    def total(self) -> int:
+        return self.max_slew + self.max_capacitance + self.max_fanout
+
+
+@dataclass(frozen=True)
+class ClockSkewSummary:
+    setup_skew_ns: float | None = None
+    hold_skew_ns: float | None = None
+
+    @property
+    def worst_abs_ns(self) -> float | None:
+        values = [
+            abs(v)
+            for v in (self.setup_skew_ns, self.hold_skew_ns)
+            if v is not None
+        ]
+        return max(values) if values else None
+
+
+@dataclass(frozen=True)
+class PowerSummary:
+    total_w: float
+    internal_w: float
+    switching_w: float
+    leakage_w: float
+    sequential_w: float | None = None
+    combinational_w: float | None = None
+    clock_w: float | None = None
+
+
+@dataclass(frozen=True)
+class PhysicalSummary:
+    die_width_um: float | None = None
+    die_height_um: float | None = None
+    core_area_um2: float | None = None
+    design_area_um2: float | None = None
+    utilization_pct: float | None = None
+    wirelength_um: float | None = None
+    via_count: int | None = None
+    drc_violations: int | None = None
+
+    @property
+    def die_area_um2(self) -> float | None:
+        if self.die_width_um is None or self.die_height_um is None:
+            return None
+        return self.die_width_um * self.die_height_um
 
 
 @dataclass(frozen=True)
@@ -100,6 +211,10 @@ class CornerResult:
     critical_path: PathSummary | None
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
+    clock_gating_path: PathSummary | None = None
+    drv: DrvSummary | None = None
+    clock_skew: ClockSkewSummary | None = None
+    power: PowerSummary | None = None
 
     @property
     def setup_result(self) -> str:
@@ -114,13 +229,27 @@ class CornerResult:
         return "PASS" if self.hold_worst_slack_ns >= 0 else "FAIL"
 
     @property
-    def result(self) -> str:
+    def drv_result(self) -> str | None:
+        if self.drv is None:
+            return None
+        return "PASS" if self.drv.total == 0 else "FAIL"
+
+    @property
+    def timing_result(self) -> str:
         if self.errors:
             return "FAIL"
         checks = {self.setup_result, self.hold_result}
         if "FAIL" in checks:
             return "FAIL"
         if "UNKNOWN" in checks:
+            return "UNKNOWN"
+        return "PASS"
+
+    @property
+    def result(self) -> str:
+        if self.timing_result == "FAIL" or self.drv_result == "FAIL":
+            return "FAIL"
+        if self.timing_result == "UNKNOWN":
             return "UNKNOWN"
         return "PASS"
 
@@ -142,6 +271,9 @@ class StaReportSnapshot:
     signoff_corner: str | None = None
     stat_path: str | None = None
     sta_paths: tuple[tuple[str, str], ...] = ()
+    physical: PhysicalSummary | None = None
+    pnr_log_path: str | None = None
+    drc_path: str | None = None
 
     @property
     def warning_count(self) -> int:
@@ -150,6 +282,26 @@ class StaReportSnapshot:
     @property
     def error_count(self) -> int:
         return sum(len(corner.errors) for corner in self.corners)
+
+    @property
+    def drv_violation_count(self) -> int:
+        return sum(
+            corner.drv.total
+            for corner in self.corners
+            if corner.drv is not None
+        )
+
+    @property
+    def drv_status(self) -> str | None:
+        if not any(corner.drv is not None for corner in self.corners):
+            return None
+        return "FAIL" if self.drv_violation_count > 0 else "PASS"
+
+    @property
+    def drc_status(self) -> str | None:
+        if self.physical is None or self.physical.drc_violations is None:
+            return None
+        return "FAIL" if self.physical.drc_violations > 0 else "PASS"
 
     @property
     def sta_status(self) -> str:
@@ -163,7 +315,7 @@ class StaReportSnapshot:
     def timing_status(self) -> str:
         if not self.corners:
             return "UNKNOWN"
-        results = {corner.result for corner in self.corners}
+        results = {corner.timing_result for corner in self.corners}
         if "FAIL" in results:
             return "FAIL"
         if "UNKNOWN" in results:
@@ -239,9 +391,10 @@ def _parse_path_stages(lines: Sequence[str]) -> tuple[int, int | None]:
     return stage_count, max_fanout
 
 
-def _parse_path_section(lines: Sequence[str]) -> PathSummary | None:
+def _parse_single_path(lines: Sequence[str]) -> PathSummary | None:
     startpoint = ""
     endpoint = ""
+    path_group: str | None = None
     arrival: float | None = None
     required: float | None = None
     slack: float | None = None
@@ -251,6 +404,8 @@ def _parse_path_section(lines: Sequence[str]) -> PathSummary | None:
             startpoint = match.group(1)
         elif match := ENDPOINT_RE.match(line):
             endpoint = match.group(1)
+        elif match := PATH_GROUP_RE.match(line):
+            path_group = match.group(1)
         elif arrival is None and (match := ARRIVAL_RE.match(line)):
             arrival = float(match.group(1))
         elif required is None and (match := REQUIRED_RE.match(line)):
@@ -269,7 +424,242 @@ def _parse_path_section(lines: Sequence[str]) -> PathSummary | None:
         slack_ns=slack,
         stage_count=stage_count,
         max_fanout=max_fanout,
+        path_group=path_group,
     )
+
+
+def _parse_path_section(
+    lines: Sequence[str],
+) -> tuple[PathSummary | None, PathSummary | None]:
+    blocks: list[list[str]] = []
+    for line in lines:
+        if STARTPOINT_RE.match(line) or not blocks:
+            blocks.append([line])
+        else:
+            blocks[-1].append(line)
+
+    paths = [
+        path
+        for block in blocks
+        if (path := _parse_single_path(block)) is not None
+    ]
+    if not paths:
+        return None, None
+
+    def _sort_key(path: PathSummary) -> tuple[int, float]:
+        if path.slack_ns is None:
+            return (1, 0.0)
+        return (0, path.slack_ns)
+
+    critical = min(paths, key=_sort_key)
+    gated = [
+        path
+        for path in paths
+        if path.path_group is not None and "gated" in path.path_group.lower()
+    ]
+    clock_gating = min(gated, key=_sort_key) if gated else None
+    return critical, clock_gating
+
+
+def _parse_drv_section(lines: Sequence[str]) -> DrvSummary:
+    counts = {"max_slew": 0, "max_capacitance": 0, "max_fanout": 0}
+    violators: list[DrvViolation] = []
+    current_check = "max_slew"
+
+    for line in lines:
+        if header := DRV_HEADER_RE.match(line):
+            kind = header.group(1).lower()
+            if kind in ("slew", "transition"):
+                current_check = "max_slew"
+            elif kind == "capacitance":
+                current_check = "max_capacitance"
+            else:
+                current_check = "max_fanout"
+            continue
+        if match := DRV_VIOLATOR_RE.match(line):
+            counts[current_check] += 1
+            limit = float(match.group(2))
+            actual = float(match.group(3))
+            slack = (
+                float(match.group(4))
+                if match.group(4) is not None
+                else limit - actual
+            )
+            violators.append(
+                DrvViolation(
+                    check=current_check,
+                    pin=match.group(1),
+                    limit=limit,
+                    actual=actual,
+                    slack=slack,
+                )
+            )
+        elif DRV_FALLBACK_RE.search(line):
+            counts[current_check] += 1
+            violators.append(
+                DrvViolation(check=current_check, pin=line.strip())
+            )
+
+    violators.sort(
+        key=lambda item: (
+            DRV_CHECK_ORDER.get(item.check, 99),
+            item.slack if item.slack is not None else 0.0,
+            item.pin,
+        )
+    )
+    return DrvSummary(
+        max_slew=counts["max_slew"],
+        max_capacitance=counts["max_capacitance"],
+        max_fanout=counts["max_fanout"],
+        violators=tuple(violators),
+    )
+
+
+def _parse_clock_skew_section(
+    lines: Sequence[str],
+) -> ClockSkewSummary | None:
+    setup_skew: float | None = None
+    hold_skew: float | None = None
+    for line in lines:
+        if match := CLOCK_SKEW_RE.match(line):
+            value = float(match.group(1))
+            if match.group(2) == "setup":
+                if setup_skew is None or abs(value) > abs(setup_skew):
+                    setup_skew = value
+            elif hold_skew is None or abs(value) > abs(hold_skew):
+                hold_skew = value
+    if setup_skew is None and hold_skew is None:
+        return None
+    return ClockSkewSummary(
+        setup_skew_ns=setup_skew,
+        hold_skew_ns=hold_skew,
+    )
+
+
+def _parse_power_section(lines: Sequence[str]) -> PowerSummary | None:
+    rows: dict[str, tuple[float, float, float, float]] = {}
+    for line in lines:
+        if match := POWER_ROW_RE.match(line):
+            group = match.group(1).lower()
+            rows[group] = (
+                float(match.group(2)),
+                float(match.group(3)),
+                float(match.group(4)),
+                float(match.group(5)),
+            )
+    total = rows.get("total")
+    if total is None:
+        return None
+    return PowerSummary(
+        total_w=total[3],
+        internal_w=total[0],
+        switching_w=total[1],
+        leakage_w=total[2],
+        sequential_w=rows["sequential"][3] if "sequential" in rows else None,
+        combinational_w=(
+            rows["combinational"][3] if "combinational" in rows else None
+        ),
+        clock_w=rows["clock"][3] if "clock" in rows else None,
+    )
+
+
+def parse_drc_report(text: str) -> int:
+    non_empty = [line for line in text.splitlines() if line.strip()]
+    if not non_empty:
+        return 0
+    violations = sum(1 for line in non_empty if DRC_VIOLATION_RE.match(line))
+    return violations if violations > 0 else len(non_empty)
+
+
+def _parse_pnr_log_metrics(
+    text: str,
+) -> tuple[
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    int | None,
+]:
+    dbu_per_um = 1000
+    die_width_um: float | None = None
+    die_height_um: float | None = None
+    core_area_um2: float | None = None
+    design_area_um2: float | None = None
+    utilization_pct: float | None = None
+    wirelength_um: float | None = None
+    via_count: int | None = None
+
+    for line in text.splitlines():
+        if match := PNR_UNITS_RE.match(line):
+            parsed = int(match.group(1))
+            if parsed > 0:
+                dbu_per_um = parsed
+        elif match := PNR_DIE_AREA_RE.match(line):
+            x1, y1, x2, y2 = (int(match.group(i)) for i in range(1, 5))
+            die_width_um = abs(x2 - x1) / dbu_per_um
+            die_height_um = abs(y2 - y1) / dbu_per_um
+        elif match := PNR_CORE_AREA_RE.search(line):
+            core_area_um2 = float(match.group(1))
+        elif match := PNR_DESIGN_AREA_RE.match(line):
+            design_area_um2 = float(match.group(1))
+            utilization_pct = float(match.group(2))
+        elif match := PNR_WIRELENGTH_RE.match(line):
+            wirelength_um = float(match.group(1))
+        elif match := PNR_VIAS_RE.match(line):
+            via_count = int(match.group(1))
+
+    return (
+        die_width_um,
+        die_height_um,
+        core_area_um2,
+        design_area_um2,
+        utilization_pct,
+        wirelength_um,
+        via_count,
+    )
+
+
+def parse_pnr_log(
+    text: str | None, *, drc_text: str | None = None
+) -> PhysicalSummary | None:
+    metrics = (
+        _parse_pnr_log_metrics(text)
+        if text is not None
+        else (None, None, None, None, None, None, None)
+    )
+    drc_violations = (
+        parse_drc_report(drc_text) if drc_text is not None else None
+    )
+    if all(value is None for value in metrics) and drc_violations is None:
+        return None
+    return PhysicalSummary(
+        die_width_um=metrics[0],
+        die_height_um=metrics[1],
+        core_area_um2=metrics[2],
+        design_area_um2=metrics[3],
+        utilization_pct=metrics[4],
+        wirelength_um=metrics[5],
+        via_count=metrics[6],
+        drc_violations=drc_violations,
+    )
+
+
+def _extract_diagnostic(line: str) -> tuple[str, str] | None:
+    if match := ERROR_RE.match(line):
+        return "error", match.group(1)
+    if match := OPENROAD_ERROR_RE.match(line):
+        code, msg = match.group(1), match.group(2)
+        return "error", f"{code}: {msg}" if code else msg
+    if match := WARNING_RE.match(line):
+        return "warning", match.group(1)
+    if match := OPENROAD_WARNING_RE.match(line):
+        code, msg = match.group(1), match.group(2)
+        if code in IGNORED_OPENROAD_WARNINGS:
+            return None
+        return "warning", f"{code}: {msg}" if code else msg
+    return None
 
 
 def _split_sections(
@@ -285,10 +675,12 @@ def _split_sections(
             current = match.group(1)
             sections.setdefault(current, [])
             continue
-        if match := ERROR_RE.match(line):
-            errors.append(match.group(1))
-        elif match := WARNING_RE.match(line):
-            warnings.append(match.group(1))
+        if diag := _extract_diagnostic(line):
+            kind, message = diag
+            if kind == "error":
+                errors.append(message)
+            else:
+                warnings.append(message)
         if current is not None:
             sections[current].append(line)
 
@@ -340,7 +732,24 @@ def parse_sta_report(
     hold_wns, hold_tns, hold_worst = _parse_summary_metrics(
         sections.get("HOLD_SUMMARY", ()), "min"
     )
-    critical = _parse_path_section(sections.get("CRITICAL_PATH_MAX", ()))
+    critical, clock_gating = _parse_path_section(
+        sections.get("CRITICAL_PATH_MAX", ())
+    )
+    drv = (
+        _parse_drv_section(sections["DRV_VIOLATIONS"])
+        if "DRV_VIOLATIONS" in sections
+        else None
+    )
+    clock_skew = (
+        _parse_clock_skew_section(sections["CLOCK_SKEW"])
+        if "CLOCK_SKEW" in sections
+        else None
+    )
+    power = (
+        _parse_power_section(sections["POWER_SUMMARY"])
+        if "POWER_SUMMARY" in sections
+        else None
+    )
 
     return CornerResult(
         name=corner_name,
@@ -358,6 +767,10 @@ def parse_sta_report(
         critical_path=critical,
         warnings=tuple(warnings),
         errors=tuple(errors),
+        clock_gating_path=clock_gating,
+        drv=drv,
+        clock_skew=clock_skew,
+        power=power,
     )
 
 
@@ -375,6 +788,10 @@ def build_snapshot(
     title: str = DEFAULT_TITLE,
     stat_path: str | None = None,
     sta_paths: Sequence[tuple[str, str]] = (),
+    pnr_log_text: str | None = None,
+    drc_text: str | None = None,
+    pnr_log_path: str | None = None,
+    drc_path: str | None = None,
 ) -> StaReportSnapshot:
     area = (
         parse_stat(
@@ -389,6 +806,7 @@ def build_snapshot(
         parse_sta_report(corner, text, is_signoff=(corner == signoff_corner))
         for corner, text in sta_reports
     )
+    physical = parse_pnr_log(pnr_log_text, drc_text=drc_text)
     target_mhz = (
         clock_hz / 1_000_000.0
         if clock_hz is not None and math.isfinite(clock_hz) and clock_hz > 0
@@ -405,6 +823,9 @@ def build_snapshot(
         signoff_corner=signoff_corner,
         stat_path=stat_path,
         sta_paths=tuple(sta_paths),
+        physical=physical,
+        pnr_log_path=pnr_log_path,
+        drc_path=drc_path,
     )
 
 
@@ -441,6 +862,12 @@ def _ns(
 
 def _um2(value: float | None) -> str:
     return MISSING if value is None else f"{value:,.2f} μm²"
+
+
+def _pct(part: float | None, total: float | None) -> str:
+    if part is None or total is None or total <= 0:
+        return MISSING
+    return f"{(part / total) * 100.0:.1f}%"
 
 
 def _grid(*, wrap: bool = False) -> Table:
@@ -506,13 +933,75 @@ def _render_header(console: Console, snapshot: StaReportSnapshot) -> None:
         grid.add_row("Signoff corner", Text(snapshot.signoff_corner))
     grid.add_row("STA status", _verdict(sta))
     grid.add_row("Timing status", _verdict(timing))
+    if snapshot.drv_status is not None:
+        drv_label = (
+            "PASS (0)"
+            if snapshot.drv_status == "PASS"
+            else f"FAIL ({snapshot.drv_violation_count})"
+        )
+        grid.add_row(
+            "DRV status",
+            Text(
+                drv_label,
+                style=VERDICT_STYLES.get(snapshot.drv_status, "bold"),
+            ),
+        )
+    if snapshot.drc_status is not None and snapshot.physical is not None:
+        drc_count = snapshot.physical.drc_violations or 0
+        drc_label = (
+            "PASS (0)"
+            if snapshot.drc_status == "PASS"
+            else f"FAIL ({drc_count})"
+        )
+        grid.add_row(
+            "DRC status",
+            Text(
+                drc_label,
+                style=VERDICT_STYLES.get(snapshot.drc_status, "bold"),
+            ),
+        )
     grid.add_row("Warnings", _count(snapshot.warning_count, "yellow"))
     grid.add_row("Errors", _count(snapshot.error_count, "red"))
 
-    failed = sta == "FAILED" or timing == "FAIL"
+    failed = (
+        sta == "FAILED"
+        or timing == "FAIL"
+        or snapshot.drv_status == "FAIL"
+        or snapshot.drc_status == "FAIL"
+    )
     unknown = "UNKNOWN" in (sta, timing)
     border = "red" if failed else "yellow" if unknown else "green"
     console.print(_panel(snapshot.title, grid, border_style=border))
+
+
+def _timing_row(corner: CornerResult, *, has_drv: bool) -> list[str | Text]:
+    label = f"{corner.name} *" if corner.is_signoff else corner.name
+    row: list[str | Text] = [
+        Text(label, style="bold" if corner.is_signoff else ""),
+        _mhz(corner.reg2reg_fmax_mhz),
+        _mhz(corner.all_fmax_mhz),
+        (
+            MISSING
+            if corner.setup_worst_slack_ns is None
+            else f"{corner.setup_worst_slack_ns:+.2f}"
+        ),
+        (
+            MISSING
+            if corner.hold_worst_slack_ns is None
+            else f"{corner.hold_worst_slack_ns:+.2f}"
+        ),
+    ]
+    if has_drv:
+        row.append(
+            MISSING
+            if corner.drv is None
+            else Text(
+                str(corner.drv.total),
+                style="bold red" if corner.drv.total else "green",
+            )
+        )
+    row.append(_verdict(corner.result))
+    return row
 
 
 def _render_timing(
@@ -524,22 +1013,28 @@ def _render_timing(
         console.print(Text("No STA corner reports provided.", style="dim"))
         return
 
+    has_drv = any(corner.drv is not None for corner in corners)
+
     table = _table("Multi-Corner Timing")
     table.add_column("Corner", no_wrap=True, overflow="ellipsis")
-    for name in ("Reg2Reg", "All", "Setup", "Hold"):
+    for name in ("Reg2Reg", "All", "Setup\n(ns)", "Hold\n(ns)"):
         table.add_column(name, justify="right", no_wrap=True)
+    if has_drv:
+        table.add_column("DRV", justify="right", no_wrap=True)
     table.add_column("Result", no_wrap=True)
+
     for corner in corners:
-        label = f"{corner.name} *" if corner.is_signoff else corner.name
-        table.add_row(
-            Text(label, style="bold" if corner.is_signoff else ""),
-            _mhz(corner.reg2reg_fmax_mhz),
-            _mhz(corner.all_fmax_mhz),
-            _ns(corner.setup_worst_slack_ns, signed=True, decimals=2),
-            _ns(corner.hold_worst_slack_ns, signed=True, decimals=2),
-            _verdict(corner.result),
-        )
+        table.add_row(*_timing_row(corner, has_drv=has_drv))
     console.print(table)
+
+
+def _area_with_pct(part: float | None, total: float | None) -> str:
+    if part is None:
+        return MISSING
+    pct = _pct(part, total)
+    if pct == MISSING:
+        return _um2(part)
+    return f"{_um2(part)} ({pct})"
 
 
 def _render_area(console: Console, area: AreaSummary | None) -> None:
@@ -572,12 +1067,12 @@ def _render_area(console: Console, area: AreaSummary | None) -> None:
     table.add_row(
         "Combinational",
         f"{area.combinational_cells:,} cells",
-        _um2(area.combinational_area_um2),
+        _area_with_pct(area.combinational_area_um2, area.total_area_um2),
     )
     table.add_row(
         "Sequential",
         f"{area.sequential_cells:,} cells",
-        _um2(area.sequential_area_um2),
+        _area_with_pct(area.sequential_area_um2, area.total_area_um2),
     )
     table.add_row("Total stdcells", f"{area.total_cells:,} cells", "")
     if area.blackboxes:
@@ -590,6 +1085,129 @@ def _render_area(console: Console, area: AreaSummary | None) -> None:
             "Unmapped memories",
             str(area.unmapped_memories),
             "unexpected in netlist",
+        )
+    console.print(table)
+
+
+def _render_physical(
+    console: Console,
+    physical: PhysicalSummary | None,
+    corners: tuple[CornerResult, ...],
+) -> None:
+    if physical is None:
+        return
+    console.print()
+    table = _table("Physical Layout Summary")
+    table.add_column("Metric", no_wrap=True)
+    table.add_column("Value", justify="right", no_wrap=True)
+    table.add_column("Details", no_wrap=True, overflow="ellipsis")
+
+    if physical.die_area_um2 is not None:
+        dims = (
+            f"{physical.die_width_um:.2f} x {physical.die_height_um:.2f} μm "
+            f"({physical.die_area_um2 / 1_000_000.0:.5f} mm²)"
+        )
+        table.add_row("Die area", _um2(physical.die_area_um2), dims)
+    if physical.core_area_um2 is not None:
+        table.add_row(
+            "Core area",
+            _um2(physical.core_area_um2),
+            f"{physical.core_area_um2 / 1_000_000.0:.5f} mm²",
+        )
+    if physical.design_area_um2 is not None:
+        util_detail = (
+            f"{physical.utilization_pct:.1f}% utilization"
+            if physical.utilization_pct is not None
+            else MISSING
+        )
+        table.add_row(
+            "Design area (PnR)",
+            _um2(physical.design_area_um2),
+            util_detail,
+        )
+    if physical.wirelength_um is not None:
+        via_detail = (
+            f"{physical.via_count:,} vias"
+            if physical.via_count is not None
+            else MISSING
+        )
+        table.add_row(
+            "Wirelength",
+            f"{physical.wirelength_um:,.0f} μm",
+            via_detail,
+        )
+    skew_corner = next(
+        (c for c in corners if c.is_signoff and c.clock_skew is not None),
+        next((c for c in corners if c.clock_skew is not None), None),
+    )
+    if skew_corner is not None and skew_corner.clock_skew is not None:
+        skew = skew_corner.clock_skew
+        table.add_row(
+            "Clock skew",
+            _ns(skew.worst_abs_ns, decimals=3),
+            f"setup {_ns(skew.setup_skew_ns, signed=True)}, "
+            f"hold {_ns(skew.hold_skew_ns, signed=True)}",
+        )
+    if physical.drc_violations is not None:
+        drc_text = Text(
+            str(physical.drc_violations),
+            style="bold red" if physical.drc_violations else "bold green",
+        )
+        table.add_row(
+            "DRC violations",
+            drc_text,
+            "clean" if physical.drc_violations == 0 else "see pnr_drc.rpt",
+        )
+    console.print(table)
+
+
+def _mw(value: float) -> str:
+    return f"{value * 1e3:.2f}"
+
+
+def _uw(value: float) -> str:
+    return f"{value * 1e6:.2f}"
+
+
+def _pct_num(part: float | None, total: float | None) -> str:
+    if part is None or total is None or total <= 0:
+        return MISSING
+    return f"{(part / total) * 100.0:.1f}"
+
+
+def _render_power(console: Console, corners: tuple[CornerResult, ...]) -> None:
+    powered = [
+        (corner, corner.power)
+        for corner in corners
+        if corner.power is not None
+    ]
+    if not powered:
+        return
+    console.print()
+    table = _table("Power Summary (estimated)")
+    table.add_column("Corner", no_wrap=True, overflow="ellipsis")
+    for name in (
+        "Total\n(mW)",
+        "Int\n(mW)",
+        "Sw\n(mW)",
+        "Leak\n(μW)",
+        "Clk\n(%)",
+        "Seq\n(%)",
+        "Comb\n(%)",
+    ):
+        table.add_column(name, justify="right", no_wrap=True)
+
+    for corner, power in powered:
+        label = f"{corner.name} *" if corner.is_signoff else corner.name
+        table.add_row(
+            Text(label, style="bold" if corner.is_signoff else ""),
+            _mw(power.total_w),
+            _mw(power.internal_w),
+            _mw(power.switching_w),
+            _uw(power.leakage_w),
+            _pct_num(power.clock_w, power.total_w),
+            _pct_num(power.sequential_w, power.total_w),
+            _pct_num(power.combinational_w, power.total_w),
         )
     console.print(table)
 
@@ -607,7 +1225,10 @@ def _pick_path_corner(
 
 
 def _render_critical_path(
-    console: Console, corners: tuple[CornerResult, ...]
+    console: Console,
+    corners: tuple[CornerResult, ...],
+    *,
+    has_physical: bool = False,
 ) -> None:
     corner = _pick_path_corner(corners)
     if corner is None or corner.critical_path is None:
@@ -619,6 +1240,8 @@ def _render_critical_path(
     path = corner.critical_path
     width = max(16, console.width - 25)
     grid = _grid()
+    if path.path_group:
+        grid.add_row("Path group", Text(path.path_group))
     grid.add_row("Startpoint", _fit(path.startpoint, width))
     grid.add_row("Endpoint", _fit(path.endpoint, width))
     grid.add_row("Arrival time", Text(_ns(path.arrival_ns), style="bold"))
@@ -634,7 +1257,38 @@ def _render_critical_path(
         "Slack",
         Text(_ns(path.slack_ns, signed=True), style=slack_style),
     )
+    if (
+        corner.clock_gating_path is not None
+        and corner.clock_gating_path != path
+    ):
+        cg_slack = corner.clock_gating_path.slack_ns
+        cg_style = (
+            "dim"
+            if cg_slack is None
+            else "green"
+            if cg_slack >= 0
+            else "bold red"
+        )
+        grid.add_row(
+            "Clock-gating",
+            Text(
+                f"{_ns(cg_slack, signed=True)} "
+                f"({corner.clock_gating_path.path_group})",
+                style=cg_style,
+            ),
+        )
     grid.add_row("Setup TNS", Text(_ns(corner.setup_tns_ns)))
+    if corner.hold_tns_ns is not None:
+        grid.add_row("Hold TNS", Text(_ns(corner.hold_tns_ns)))
+    if not has_physical and corner.clock_skew is not None:
+        skew = corner.clock_skew
+        grid.add_row(
+            "Clock skew",
+            Text(
+                f"setup {_ns(skew.setup_skew_ns, signed=True)}, "
+                f"hold {_ns(skew.hold_skew_ns, signed=True)}"
+            ),
+        )
     grid.add_row("Logic stages", Text(str(path.stage_count)))
     grid.add_row(
         "Max fanout",
@@ -642,6 +1296,53 @@ def _render_critical_path(
     )
     console.print()
     console.print(_panel(f"Critical Path ({corner.name})", grid))
+
+
+def _format_drv_violation(item: DrvViolation) -> str:
+    if item.limit is None or item.actual is None or item.slack is None:
+        return f"  • {item.check} {item.pin}"
+    if item.check == "max_fanout":
+        return (
+            f"  • {item.check} {item.pin}: "
+            f"{item.actual:.0f} > {item.limit:.0f} ({item.slack:+.0f})"
+        )
+    return (
+        f"  • {item.check} {item.pin}: "
+        f"{item.actual:.4f} > {item.limit:.4f} ({item.slack:+.4f})"
+    )
+
+
+def _render_drv_violations(
+    console: Console, corners: tuple[CornerResult, ...]
+) -> None:
+    lines: list[str] = []
+    for corner in corners:
+        drv = corner.drv
+        if drv is None or drv.total == 0:
+            continue
+        parts = []
+        if drv.max_slew:
+            parts.append(f"max_slew={drv.max_slew}")
+        if drv.max_capacitance:
+            parts.append(f"max_cap={drv.max_capacitance}")
+        if drv.max_fanout:
+            parts.append(f"max_fanout={drv.max_fanout}")
+        lines.append(f"[{corner.name}] {', '.join(parts)}")
+        lines.extend(_format_drv_violation(item) for item in drv.violators[:5])
+        remaining = len(drv.violators) - 5
+        if remaining > 0:
+            lines.append(f"  … and {remaining} more")
+    if not lines:
+        return
+    total = sum(c.drv.total for c in corners if c.drv is not None)
+    console.print()
+    console.print(
+        _panel(
+            f"DRV Violations ({total})",
+            Text("\n".join(lines), style="bold red"),
+            border_style="bold red",
+        )
+    )
 
 
 def _render_messages(
@@ -693,13 +1394,22 @@ def render_report(console: Console, snapshot: StaReportSnapshot) -> None:
     _render_header(console, snapshot)
     _render_timing(console, snapshot.corners)
     _render_area(console, snapshot.area)
-    _render_critical_path(console, snapshot.corners)
+    _render_physical(console, snapshot.physical, snapshot.corners)
+    _render_power(console, snapshot.corners)
+    _render_critical_path(
+        console, snapshot.corners, has_physical=(snapshot.physical is not None)
+    )
+    _render_drv_violations(console, snapshot.corners)
     _render_messages(console, snapshot.corners)
     console.print()
     footer = _grid()
     footer.add_row(
         "stat.json", Text(snapshot.stat_path or MISSING, style="dim")
     )
+    if snapshot.pnr_log_path:
+        footer.add_row("pnr.log", Text(snapshot.pnr_log_path, style="dim"))
+    if snapshot.drc_path:
+        footer.add_row("pnr_drc.rpt", Text(snapshot.drc_path, style="dim"))
     for corner, path in snapshot.sta_paths:
         footer.add_row(f"sta ({corner})", Text(path, style="dim"))
     console.print(footer)
@@ -757,6 +1467,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_TITLE,
         help="report header title",
     )
+    parser.add_argument(
+        "--pnr-log", help="path to OpenROAD pnr.log for layout metrics"
+    )
+    parser.add_argument(
+        "--drc", help="path to detailed route DRC report (pnr_drc.rpt)"
+    )
     parser.add_argument("--width", type=int, help="render width in columns")
     return parser
 
@@ -783,18 +1499,32 @@ def gate_error(snapshot: StaReportSnapshot) -> str | None:
         problems.append(f"STA {snapshot.sta_status}")
     if snapshot.timing_status != "PASS":
         problems.append(f"timing {snapshot.timing_status}")
+    if snapshot.drv_status == "FAIL":
+        problems.append(f"{snapshot.drv_violation_count} DRV violation(s)")
+    if (
+        snapshot.drc_status == "FAIL"
+        and snapshot.physical is not None
+        and snapshot.physical.drc_violations is not None
+    ):
+        problems.append(f"{snapshot.physical.drc_violations} DRC violation(s)")
     return ", ".join(problems) or None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     stat_path = Path(args.stat)
+    pnr_log_text: str | None = None
+    drc_text: str | None = None
     try:
         stat_data = _read_json(stat_path)
         sta_reports: list[tuple[str, str]] = []
         for corner, raw_path in args.sta:
             path = Path(raw_path)
             sta_reports.append((corner, path.read_text(encoding="utf-8")))
+        if args.pnr_log:
+            pnr_log_text = Path(args.pnr_log).read_text(encoding="utf-8")
+        if args.drc:
+            drc_text = Path(args.drc).read_text(encoding="utf-8")
     except OSError as error:
         print(f"error: cannot read {error.filename}: {error}", file=sys.stderr)
         return 2
@@ -815,6 +1545,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         title=args.title,
         stat_path=str(stat_path),
         sta_paths=args.sta,
+        pnr_log_text=pnr_log_text,
+        drc_text=drc_text,
+        pnr_log_path=args.pnr_log,
+        drc_path=args.drc,
     )
     console = Console(width=args.width) if args.width else Console()
     render_report(console, snapshot)

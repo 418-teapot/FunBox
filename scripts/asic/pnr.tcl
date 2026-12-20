@@ -44,7 +44,7 @@ global_placement \
   -timing_driven \
   -density $::env(PNR_PLACE_DENSITY)
 estimate_parasitics -placement
-repair_design
+repair_design -cap_margin 15 -slew_margin 10
 repair_tie_fanout -separation 0 $::env(PNR_TIEHI_PIN)
 repair_tie_fanout -separation 0 $::env(PNR_TIELO_PIN)
 detailed_placement
@@ -68,7 +68,7 @@ check_placement -verbose
 global_route -congestion_iterations 50 -verbose
 estimate_parasitics -global_routing
 global_route -start_incremental
-repair_design
+repair_design -cap_margin 15 -slew_margin 10
 repair_timing -setup_margin 0.05
 detailed_placement
 global_route -end_incremental
@@ -89,7 +89,7 @@ estimate_parasitics -global_routing -spef_file $::env(PNR_SPEF)
 
 puts "=== PNR_SUMMARY ==="
 report_clock_skew
-report_check_types -max_fanout -max_slew -max_capacitance -violators
+report_check_types -max_fanout -max_slew -max_capacitance -violators -digits 4
 
 write_def $::env(PNR_DEF)
 write_db $::env(PNR_ODB)
